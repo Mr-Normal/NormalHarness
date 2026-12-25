@@ -1,5 +1,9 @@
 """ЦЕХ — реестр активных прогонов для прерывания человеком."""
+import json
+import os
 import threading
+
+from .config import RUNS_DIR
 
 _active = {}
 _lock = threading.Lock()
@@ -57,6 +61,8 @@ def _compact(messages):
     for m in messages:
         role = m.get("role")
         content = m.get("content")
+        if role == "system":      # системный промпт каждый прогон собирается заново
+            continue
         if role == "tool" and isinstance(content, str) and len(content) > TOOL_KEEP:
             content = content[:TOOL_KEEP] + "\n…(ответ тулза обрезан)"
         item = {"role": role, "content": content}
@@ -82,21 +88,53 @@ def _compact(messages):
     return out[cut:]
 
 
+def _path(tid):
+    return os.path.join(RUNS_DIR, "run-%s.json" % int(tid))
+
+
 def keep(tid, messages):
-    """Запоминает диалог завершившегося прогона тикета."""
+    """Запоминает диалог завершившегося прогона тикета (память + диск)."""
     try:
-        with _lock:
-            _hist[int(tid)] = _compact(messages)
+        data = _compact(messages)
+    except Exception:
+        return
+    with _lock:
+        _hist[int(tid)] = data
+    # на диск — чтобы продолжение работало и после перезапуска бэкенда
+    try:
+        os.makedirs(RUNS_DIR, exist_ok=True)
+        tmp = _path(tid) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, _path(tid))
     except Exception:
         pass
 
 
 def history(tid):
+    """Диалог прошлого прогона: из памяти, иначе с диска."""
+    tid = int(tid)
     with _lock:
-        return list(_hist.get(int(tid)) or [])
+        if tid in _hist:
+            return list(_hist[tid])
+    try:
+        with open(_path(tid), encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, list) and data:
+            with _lock:
+                _hist[tid] = data
+            return list(data)
+    except Exception:
+        pass
+    return []
 
 
 def drop(tid):
-    """Тикет утверждён/закрыт — контекст больше не нужен."""
+    """Тикет утверждён/закрыт/перезапущен — контекст больше не нужен."""
+    tid = int(tid)
     with _lock:
-        _hist.pop(int(tid), None)
+        _hist.pop(tid, None)
+    try:
+        os.remove(_path(tid))
+    except Exception:
+        pass

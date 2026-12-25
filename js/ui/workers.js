@@ -5,6 +5,7 @@ import {
   setHealth,
 } from "../state.js";
 import { loadHealth } from "../actions.js";
+import { getModels } from "../api.js";
 
 function hb(id) {
   const h = health && health[id];
@@ -47,7 +48,9 @@ export function renderWorkers() {
       field("Название", '<input id="wn" value="' + esc(w.name) + '">') +
       field("Провайдер", '<select id="wp">' + PROVIDERS.map(p => "<option" + (p === w.provider ? " selected" : "") + ">" + p + "</option>").join("") + "</select>") +
       field("Base URL (OpenAI-совместимый)", '<input id="wu" value="' + esc(w.url) + '">', true) +
-      field("Модель", '<input id="wm" value="' + esc(w.model) + '">') +
+      field("Модель", '<div class="pick-row"><input id="wm" value="' + esc(w.model) + '">' +
+        '<button class="btn sm" id="wmodels" type="button" title="Список моделей из API воркера">⇣ Список</button></div>', true) +
+      '<div id="wmodel-pick" class="model-pick" hidden></div>' +
       field("API ключ", '<input id="wk" type="password" value="' + esc(w.key) + '">') +
       field("Макс. параллельных запросов", '<input id="wx" type="number" min="1" value="' + w.max + '">') +
       field("Цвет", '<select id="wc">' + ACCENTS.map(c => '<option value="' + c + '"' + (c === w.color ? " selected" : "") + ">" + c + "</option>").join("") + "</select>") +
@@ -81,6 +84,8 @@ export function renderWorkers() {
 
 function bindWorkerEditor(w) {
   $("#wcheck1").onclick = loadHealth;
+  $("#wmodels").onclick = () => toggleModelPicker(w);
+
   $("#wtoggle").onclick = () => {
     const cur = worker(w.id) || w;
     cur.paused = !cur.paused;
@@ -133,4 +138,59 @@ function bindWorkerEditor(w) {
     setSelWorker(S.workers[0] ? S.workers[0].id : null);
     persist(); rerender();
   };
+}
+
+/* ????? ?????? ?? ?????? GET /models ??????? */
+function toggleModelPicker(w) {
+  const box = $("#wmodel-pick");
+  if (!box) return;
+  if (box.dataset.open === "1") { box.hidden = true; box.dataset.open = "0"; return; }
+  box.hidden = false; box.dataset.open = "1";
+  if (!backend) { box.innerHTML = '<div class="model-pick-head">?????? ?? ??????? � ?????? ??????? ??????????.</div>'; return; }
+  box.innerHTML = '<div class="model-pick-head"><span>???????? ?????? ???????�</span></div>';
+  const url = $("#wu").value.trim(), key = $("#wk").value;
+  getModels(w.id, url, key).then(d => {
+    if (!d || !d.ok) {
+      box.innerHTML = '<div class="model-pick-head">?? ??????? ???????? ??????: ' + esc((d && d.error) || "??? ??????") + "</div>";
+      return;
+    }
+    renderModelPicker(d.models || []);
+  }).catch(() => { box.innerHTML = '<div class="model-pick-head">?????? ??????????</div>'; });
+}
+
+function renderModelPicker(models) {
+  const box = $("#wmodel-pick");
+  if (!box) return;
+  if (!models.length) { box.innerHTML = '<div class="model-pick-head">?????? ???? � API ?? ?????? ?? ????? ??????.</div>'; return; }
+  box.innerHTML =
+    '<div class="model-pick-head"><input id="wmodel-q" type="search" placeholder="????? ?? ???????? ??? id�" autocomplete="off">' +
+    '<span id="wmodel-cnt" class="note" style="margin:0"></span></div>' +
+    '<div class="model-pick-list" id="wmodel-list"></div>';
+  const q = $("#wmodel-q"), list = $("#wmodel-list"), cnt = $("#wmodel-cnt");
+  const paint = () => {
+    const s = q.value.trim().toLowerCase();
+    const hits = s ? models.filter(m => m.id.toLowerCase().indexOf(s) >= 0 || (m.name || "").toLowerCase().indexOf(s) >= 0) : models;
+    list.innerHTML = hits.length ? hits.map(m =>
+      '<button type="button" class="model-pick-item" data-mid="' + esc(m.id) + '">' +
+      "<b>" + esc(m.id) + "</b>" +
+      (m.name && m.name !== m.id ? "<small>" + esc(m.name) + "</small>" : "") +
+      (m.context ? '<span class="ch">' + Number(m.context).toLocaleString("ru-RU") + " ctx</span>" : "") +
+      "</button>").join("") : '<div class="model-pick-empty">?????? ?? ???????</div>';
+    cnt.textContent = hits.length + " ?? " + models.length;
+    list.querySelectorAll(".model-pick-item").forEach(b => { b.onclick = () => pickModel(b.dataset.mid); });
+  };
+  q.oninput = paint;
+  q.onkeydown = e => {
+    if (e.key === "Enter") { const first = list.querySelector(".model-pick-item"); if (first) pickModel(first.dataset.mid); }
+    if (e.key === "Escape") { box.hidden = true; box.dataset.open = "0"; }
+  };
+  paint();
+  q.focus();
+}
+
+function pickModel(id) {
+  const inp = $("#wm"), box = $("#wmodel-pick");
+  if (inp) { inp.value = id; inp.dispatchEvent(new Event("input", { bubbles: true })); }
+  if (box) { box.hidden = true; box.dataset.open = "0"; }
+  toast("?????? ???????: " + id, false);
 }

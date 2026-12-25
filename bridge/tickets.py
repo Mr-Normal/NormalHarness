@@ -15,22 +15,20 @@ def mark_run(tid, cont=False):
     cont=True — продолжение прерванного прогона: шаги и результат прошлого
     прогона сохраняются, к ним дописывается отметка о продолжении.
     """
-    # если у тикета есть сохранённый контекст прогона — это продолжение,
-    # и стирать показанные шаги нельзя
-    cont = bool(cont or runs.history(tid))
+    # если у тикета есть сохранённый контекст прогона (в памяти или на диске) —
+    # это продолжение, и стирать показанные шаги нельзя
     def fn(st):
         t = _find(st, tid)
         if not t:
             return {"ok": False, "error": "Тикет не найден"}
+        keep_steps = bool(cont or runs.history(tid) or t.get("runDigest"))
         from .children import open_children
         if open_children(st, t):
             return {"ok": False, "error": "Эпик ждёт завершения подзадач"}
-        w = runner_worker(st)
+        w = runner_worker(st, t)
         if not w:
-            any_w = next((x for x in st["workers"] if x["url"] == RUN_BASE and x.get("key")), None)
-            if any_w and any_w.get("paused"):
-                return {"ok": False, "error": "Воркер остановлен — запустите его на экране «Воркеры»"}
-            return {"ok": False, "error": "Нет AnyModel-воркера в состоянии"}
+            return {"ok": False, "error": "Нет доступного воркера: все остановлены или без ключа/url"}
+        model = w.get("model") or RUN_MODEL
         if t["status"] == "work":
             return {"ok": False, "error": "Тикет уже в работе"}
         if t["status"] != "queue":
@@ -47,7 +45,7 @@ def mark_run(tid, cont=False):
         t["startedAt"] = int(time.time())
         t["errorText"] = None
         t["draft"] = ""
-        if cont:
+        if keep_steps:
             # продолжаем: не стираем то, что уже было сделано в этом тикете
             t.setdefault("trace", []).append(
                 {"t": now(), "kind": "limit", "text": "▶ Продолжение прогона: контекст прошлого сохранён"})
@@ -59,9 +57,9 @@ def mark_run(tid, cont=False):
             t.pop("ctx", None)
         t.setdefault("log", []).append(
             {"t": now(), "who": "Воркер · " + w["name"],
-             "text": ("▶ Продолжил работу над тикетом (атомарно)." if cont
+             "text": ("▶ Продолжил работу над тикетом (атомарно)." if keep_steps
                       else "▶ Захватил тикет (атомарно).")
-                     + " Запрос модели " + RUN_MODEL + " отправлен (поток)…"})
+                     + " Запрос модели " + model + " отправлен (поток)…"})
         return {"ok": True, "ticketId": t["id"], "role": role, "worker": w}
     return _mutate(fn)
 
@@ -86,9 +84,8 @@ def answer_question(body):
                 return {"ok": False, "error": "Тикет вопроса не найден"}
             return _approve_ticket_locked(st, t, "approve" if option == "approve" else "rework", text)
         if t and t.get("status") == "wait":
-            t["status"] = "queue"
-            t["by"] = None
-            t["startedAt"] = None
+            from .children import requeue_ticket
+            requeue_ticket(st, t)
             _ticket_log(t, "Человек", "Ответил по тикету, тикет вернулся в очередь." + ((" " + text[:500]) if text else ""))
         return {"ok": True, "question": q, "ticket": t}
     return _mutate(fn)

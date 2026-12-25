@@ -58,6 +58,43 @@ def model_defaults(w):
             "name": d.get("name") or model}
 
 
+def list_models(w):
+    """GET {url}/models: доступные модели воркера (id + название)."""
+    url = (w.get("url") or "").rstrip("/")
+    key = (w.get("key") or "").strip()
+    if not url:
+        return {"ok": False, "error": "не задан url"}
+    hdr = {"User-Agent": UA}
+    if key:
+        hdr["Authorization"] = "Bearer " + key
+    try:
+        rq = urllib.request.Request(url + "/models", headers=hdr)
+        with urllib.request.urlopen(rq, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "error": "HTTP %s" % e.code}
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__ + ": " + str(e)[:120]}
+    items = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        items = []
+    out = []
+    for m in items:
+        if isinstance(m, str):
+            out.append({"id": m, "name": m, "context": None})
+            continue
+        if not isinstance(m, dict):
+            continue
+        mid = m.get("id") or m.get("name") or m.get("model") or ""
+        if not mid:
+            continue
+        caps = m.get("capabilities") or {}
+        out.append({"id": str(mid), "name": str(m.get("name") or mid),
+                    "context": m.get("context_length") or caps.get("contextWindow")})
+    out.sort(key=lambda x: x["id"].lower())
+    return {"ok": True, "models": out, "count": len(out)}
+
+
 def check_worker(w):
     url = (w.get("url") or "").strip()
     key = (w.get("key") or "").strip()
@@ -88,9 +125,20 @@ def check_worker(w):
             "note": "нет ключа/адреса для проверки"}
 
 
-def runner_worker(st):
-    """Воркер, который может брать тикеты: не на паузе и с ключом."""
-    return next((x for x in st["workers"] if x["url"] == RUN_BASE and x.get("key") and not x.get("paused")), None)
+def runner_worker(st, ticket=None):
+    """Воркер, который может взять тикет: не на паузе, с url и ключом.
+
+    Если передан тикет — сначала берём воркеров, назначенных его роли.
+    """
+    workers = [x for x in st.get("workers", [])
+               if x.get("url") and x.get("key") and not x.get("paused")]
+    if ticket is not None:
+        r = next((x for x in st.get("roles", []) if x["id"] == ticket.get("role")), None)
+        ids = set((r or {}).get("workerIds") or [])
+        mine = [x for x in workers if x["id"] in ids]
+        if mine:
+            return mine[0]
+    return workers[0] if workers else None
 
 
 def worker_busy(st, wid):

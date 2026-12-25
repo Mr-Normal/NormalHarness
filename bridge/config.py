@@ -11,6 +11,7 @@ QUERY_TIMEOUT = 8.0
 MCP_PROBE_TIMEOUT = 20.0    # сколько ждать initialize/tools/list у MCP-сервера (uvx/npx стартуют не мгновенно)
 STATE_FILE = os.path.join(HERE, "state.json")
 MCP_SEEN = os.path.join(HERE, "mcp_seen.json")   # выученные рецепты запуска MCP
+RUNS_DIR = os.path.join(HERE, "runs_cache")      # история прогонов (переживает рестарт)
 MCP_HOME = os.path.join(HERE, "mcp")             # локальные экземпляры MCP, управляет ЦЕХ
 MCP_MANIFEST = os.path.join(MCP_HOME, "servers.json")
 ATTACH_DIR = os.path.join(HERE, "attachments")

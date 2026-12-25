@@ -27,6 +27,8 @@ export const getMcp = refresh => {
 };
 export const getModelDefaults = workerId =>
   fetch(BRIDGE + "/api/model-defaults?worker=" + encodeURIComponent(workerId)).then(r => r.json());
+export const getModels = (workerId, url, key) =>
+  postJson("/api/models", { workerId, url, key });
 
 export const runTicket = ticketId => postText("/api/run", { ticketId });
 export const retryTicket = ticketId => postJson("/api/retry", { ticketId });

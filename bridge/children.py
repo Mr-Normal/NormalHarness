@@ -50,7 +50,7 @@ def children_prompt(st, parent):
     return "\n".join(lines)
 
 
-def create_children(st, parent, specs, by="Модель"):
+def create_children(st, parent, specs, by="Модель", actor_role=None, actor_worker=None):
     """Создаёт подзадачи из JSON модели. Возвращает список созданных тикетов."""
     if not isinstance(specs, list):
         return []
@@ -69,6 +69,7 @@ def create_children(st, parent, specs, by="Модель"):
             "title": title, "role": role["id"], "p": spec.get("p") or parent.get("p") or "P1",
             "sub": spec.get("sub") or "", "why": spec.get("why") or "",
             "done": spec.get("done") or "", "parentId": parent["id"],
+            "fromRole": actor_role, "fromWorker": actor_worker,
         }, who=by)
         if not res.get("ok"):
             _ticket_log(parent, by, "⚠ Подзадача «%s» не создана: %s" % (title[:80], res.get("error")))
@@ -82,7 +83,7 @@ def create_children(st, parent, specs, by="Модель"):
     return created
 
 
-def rework_children(st, parent, reqs):
+def rework_children(st, parent, reqs, by="Модель"):
     """Родитель возвращает свои подзадачи на доработку: [{ticket: id, reason: "..."}]."""
     if not isinstance(reqs, list):
         return []
@@ -108,7 +109,7 @@ def rework_children(st, parent, reqs):
         child["waitReason"] = None
         _ticket_log(child, "Родитель #" + str(parent["id"]),
                     "↺ Возврат на доработку." + ((" Причина: " + reason[:1000]) if reason else ""))
-        _ticket_log(parent, "Модель", "↺ Подзадача #%s возвращена на доработку" % cid +
+        _ticket_log(parent, by, "↺ Подзадача #%s возвращена на доработку" % cid +
                     ((": " + reason[:500]) if reason else ""))
         done.append(child)
     if done:
@@ -134,6 +135,49 @@ def settle_parent(st, child):
         parent["by"] = None
         parent["startedAt"] = None
         parent["waitReason"] = None
+        parent["errorText"] = None      # прежняя ошибка/разбиение больше не актуальны
         parent.setdefault("log", []).append(
             {"t": now(), "who": "Система",
              "text": "✅ Все подзадачи готовы — эпик вернулся в очередь, можно подводить итог."})
+
+
+def requeue_ticket(st, t):
+    """Вернуть тикет в работу: если есть открытые подзадачи — в wait/children."""
+    t["by"] = None
+    t["startedAt"] = None
+    if open_children(st, t):
+        t["status"] = "wait"
+        t["waitReason"] = "children"
+    else:
+        t["status"] = "queue"
+        t["waitReason"] = None
+    return t
+
+
+def reconcile_waiting(st):
+    """Сторож эпиков: приводит статус в соответствие с подзадачами.
+    - wait/children без незавершённых существующих подзадач → очередь;
+    - queue с открытыми подзадачами → wait/children.
+    """
+    n = 0
+    for t in st.get("tickets") or []:
+        if t.get("status") == "wait" and t.get("waitReason") == "children":
+            live = [c for c in (_find(st, cid) for cid in t.get("childIds") or [])
+                    if c and c.get("status") != "done"]
+            if live:
+                continue
+            t["status"] = "queue"
+            t["by"] = None
+            t["startedAt"] = None
+            t["waitReason"] = None
+            t["errorText"] = None
+            _ticket_log(t, "Система",
+                        "✅ Незавершённых подзадач не осталось — эпик вернулся в очередь.")
+            n += 1
+        elif t.get("status") == "queue" and open_children(st, t):
+            t["status"] = "wait"
+            t["waitReason"] = "children"
+            t["by"] = None
+            t["startedAt"] = None
+            n += 1
+    return n

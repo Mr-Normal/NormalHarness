@@ -1,5 +1,5 @@
 import { S, role, worker } from "../state.js";
-import { $, $$, esc, toast, hashRoute } from "../dom.js";
+import { $, $$, esc, toast, hashRoute, linkify } from "../dom.js";
 import { attachZone, filesReadOnly, uploadZoneFiles } from "../attachments.js";
 import { answer } from "../actions.js";
 
@@ -31,7 +31,7 @@ function flowCard(q) {
   if (q.ticketTitle) {
     const tt = document.createElement("div"); tt.className = "q-label"; tt.textContent = "Тикет: " + q.ticketTitle; body.appendChild(tt);
   }
-  const p = document.createElement("p"); p.className = "q-text"; p.textContent = q.text; body.appendChild(p);
+  const p = document.createElement("p"); p.className = "q-text"; p.innerHTML = linkify(q.text); body.appendChild(p);
   if (q.summary) {
     const sm = document.createElement("div"); sm.className = "q-summary"; sm.textContent = q.summary; body.appendChild(sm);
   }
@@ -61,7 +61,7 @@ function answerBlock(q) {
   else if (q.answer.option === "approve") optLabel = "Утвердить";
   else if (q.answer.option === "rework") optLabel = "На доработку";
   if (q.answer.option) { const l = document.createElement("div"); l.className = "line"; l.innerHTML = "<b>Ответ:</b> " + esc(optLabel); a.appendChild(l); }
-  if (q.answer.text) { const l = document.createElement("div"); l.className = "line"; l.innerHTML = "<b>Комментарий:</b> " + esc(q.answer.text); a.appendChild(l); }
+  if (q.answer.text) { const l = document.createElement("div"); l.className = "line"; l.innerHTML = "<b>Комментарий:</b> " + linkify(q.answer.text); a.appendChild(l); }
   if (q.answer.attachments && q.answer.attachments.length) {
     const l = document.createElement("div"); l.className = "line"; l.innerHTML = "<b>Файлы:</b>";
     a.appendChild(l); a.appendChild(filesReadOnly(q.answer.attachments));

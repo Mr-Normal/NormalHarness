@@ -14,10 +14,12 @@ PROTOCOL_PROMPT = (
     " - review — задача выполнена, но автоматических проверок нет; постановщик проверит и утвердит сам.\n"
     " - question — нужен ответ постановщика, без него дальше нельзя; заполни question (text, options).\n"
     " - error — выполнить невозможно; в message конкретная причина (например, тулз сломан).\n"
-    "message — короткий итог для постановщика: что сделано или что пошло не так.\n"
+    "message — короткий итог для постановщика по-русски: что сделано или что пошло не так.\n"
     "children — если задачу нужно разбить на подзадачи (себе или подчинённым ролям), "
-    "перечисли их здесь и верни status \"wait\": родительский тикет подождёт, получит "
-    "результаты подзадач и вернётся в очередь. Поля: role (id/имя роли), title, sub, done.\n"
+    "перечисли их здесь и верни status \"done\" (или \"review\"): родительский тикет подождёт, "
+    "получит результаты подзадач и вернётся в очередь. Поля: role (id/имя роли), title, sub, done.\n"
+    "ВАЖНО: разбиение на подзадачи — это НЕ ошибка. Не ставь error, если создал children; "
+    "error только когда выполнить задачу невозможно.\n"
     "rework — вернуть свои уже выполненные подзадачи на доработку (ticket — их id, reason).\n"
     "Не ставь done, если критерий готовности тикета не достигнут или проверки не прошли — "
     "используй error или review. Любой результат закрывает только постановщик."
@@ -26,6 +28,8 @@ PROTOCOL_PROMPT = (
 STATUS_ALIASES = {
     "done": "done", "success": "done", "completed": "done", "ok": "done",
     "review": "review", "needs_review": "review", "approval": "review",
+    "wait": "review", "waiting": "review", "pending": "review",
+    "delegated": "review", "subtasks": "review", "in_progress": "review",
     "question": "question", "need_info": "question", "clarify": "question",
     "error": "error", "failed": "error", "failure": "error", "blocked": "error",
     "impossible": "error",

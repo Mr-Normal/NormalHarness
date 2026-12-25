@@ -14,7 +14,7 @@ from .children import (
     child_roles, children_of, children_prompt, create_children, open_children as _open_kids,
     rework_children, settle_parent,
 )
-from .mcp import CACHE, SPECS, gc_sessions, mcp_call, role_tools
+from .mcp import CACHE, READY, SPECS, gc_sessions, mcp_call, role_tools
 from .protocol import (
     PROTOCOL_PROMPT, STATUS_ALIASES, _as_checks, extract_json, parse_answer,
 )
@@ -54,14 +54,38 @@ def _digest(t, pmsg):
             "calls": [c for c in calls if c][-30:]}
 
 
-def _continue_prompt(t, fb, digest):
-    """Текст для доработки: правка постановщика + что уже сделано."""
-    parts = [
-        "Постановщик вернул тикет #%s на доработку." % t.get("id"),
-        "Комментарий постановщика: " + (fb or "без комментария"),
+def _last_answer(st, tid):
+    """Последний ответ человека на вопрос модели по тикету: (вопрос, ответ)."""
+    for q in reversed(st.get("questions") or []):
+        if str(q.get("ticket")) != str(tid) or q.get("kind") != "question":
+            continue
+        ans = q.get("answer")
+        if not ans:
+            continue
+        option = ans.get("option") or ""
+        label = option
+        for o in q.get("options") or []:
+            if isinstance(o, dict) and o.get("id") == option:
+                label = o.get("label") or option
+                break
+        text = (ans.get("text") or "").strip()
+        return (q.get("text") or "", (text or label or "").strip())
+    return ("", "")
+
+
+def _continue_prompt(t, fb, digest, qa=None):
+    """Текст продолжения: правка постановщика или ответ на вопрос + что сделано."""
+    if fb:
+        head = ["Постановщик вернул тикет #%s на доработку." % t.get("id"),
+                "Комментарий постановщика: " + fb]
+    else:
+        head = ["Продолжение работы по тикету #%s: человек ответил на вопрос модели." % t.get("id")]
+        if qa and (qa[0] or qa[1]):
+            head.append("Вопрос: " + qa[0][:600])
+            head.append("Ответ человека: " + qa[1][:600])
+    parts = head + [
         "Продолжай с того места, где остановился: НЕ начинай задачу заново, не повторяй уже "
-        "сделанные вызовы тулзов. Внеси ровно ту правку, которую просит постановщик, "
-        "и верни обычный JSON-ответ.",
+        "сделанные вызовы тулзов. Учти ответ/правку выше, доделай остаток и верни обычный JSON-ответ.",
     ]
     d = digest or {}
     if d.get("answer"):
@@ -120,9 +144,16 @@ def _execute_run(tid, ev):
         return {"ok": False, "error": "прервано человеком"}
     if t.get("status") != "work":
         return {"ok": False, "error": "тикет уже не в работе"}
-    w = runner_worker(st)
+    w = runner_worker(st, t)
+    if not w:
+        return {"ok": False, "error": "Нет доступного воркера: все остановлены или без ключа/url"}
+    model = (w or {}).get("model") or RUN_MODEL
     role = next((r for r in st["roles"] if r["id"] == t["role"]), None)
     P = _params(w)
+    # после старта бэкенда список MCP-тулзов собирается в фоне: без него
+    # прогон уйдёт без инструментов и модель не сможет ничего проверить
+    if not CACHE.get("ready"):
+        READY.wait(timeout=60)
     tools_def, name2srv = role_tools(role)
     tool_limit = MAX_TOOL_STEPS
     raw_limit = (role or {}).get("maxTools")
@@ -170,18 +201,21 @@ def _execute_run(tid, ev):
     # доработка / «Продолжить»: поднимаем прошлый диалог прогона и добавляем
     # правку постановщика, чтобы модель не начинала задачу заново
     feedback = _rework_comment(st, tid)
-    digest = t.get("runDigest") or (_digest(t, t.get("result") or "") if feedback else None)
-    hist = runs.history(tid)
+    qa = _last_answer(st, tid)
+    digest = t.get("runDigest") or (_digest(t, t.get("result") or "") if (feedback or qa[1]) else None)
+    hist = [m for m in runs.history(tid) if m.get("role") != "system"]
     if hist:
         messages = [{"role": "system", "content": system}] + hist
-        messages.append({"role": "user", "content": _continue_prompt(t, feedback, digest)})
-    elif feedback and (digest or t.get("result")):
-        messages[1]["content"] = user + "\n\n" + _continue_prompt(t, feedback, digest)
+        messages.append({"role": "user", "content": _continue_prompt(t, feedback, digest, qa)})
+    elif digest:
+        # истории нет (например, перезапуск бэкенда), но выжимка осталась —
+        # подмешиваем её, чтобы модель не начинала заново
+        messages[1]["content"] = user + "\n\n" + _continue_prompt(t, feedback, digest, qa)
     body_last = {}
 
     def stream_once(max_tokens_override=None, think_prefix="", use_tools=True, extra=None):
         """Один потоковый круг. Возвращает (finish, usage, content, thinking, tool_calls)."""
-        body = {"model": RUN_MODEL,
+        body = {"model": model,
                 "messages": messages + (extra or []),
                 "stream": True}
         if tools_def and use_tools:
@@ -416,10 +450,15 @@ def _execute_run(tid, ev):
         pstatus, pmsg, checks, pquestion, parsed = parse_answer(content)
     _trace(tid, "protocol", "Статус модели: %s — %s" % (pstatus or "error", (pmsg or err or "")[:240]))
 
+    role_name = (role or {}).get("name") or str(t.get("role") or "Модель")
+    worker_name = (w or {}).get("name") or model
+    by_label = role_name + " · " + worker_name
+
     def _log_run(t, step):
-        t.setdefault("log", []).append({"t": now(), "who": "Модель · " + RUN_MODEL, "text": step})
+        t.setdefault("log", []).append({"t": now(), "who": by_label, "text": step})
 
     def finish_state(st):
+        nonlocal pstatus
         t = _find(st, tid)
         if not t:
             return None
@@ -442,8 +481,15 @@ def _execute_run(tid, ev):
             # пока прогон шёл, тикет закрыли или вернули в очередь — не перетираем решение
             return t
         # подзадачи и возвраты на доработку, запрошенные моделью в этом ответе
-        created = create_children(st, t, (parsed or {}).get("children") or [], by="Модель · " + RUN_MODEL)
-        reworked = rework_children(st, t, (parsed or {}).get("rework") or [])
+        created = create_children(st, t, (parsed or {}).get("children") or [], by=by_label,
+                                  actor_role=role_name, actor_worker=worker_name)
+        reworked = rework_children(st, t, (parsed or {}).get("rework") or [], by=by_label)
+        # разбиение на подзадачи — не ошибка, даже если модель поставила status "error"
+        if created and pstatus == "error" and err is None:
+            pstatus = "done"
+            t.setdefault("trace", []).append(
+                {"t": now(), "kind": "limit",
+                 "text": "Подзадачи созданы — статус модели «error» считаю разбиением задачи, а не сбоем"})
         t["startedAt"] = None
         t["draft"] = ""
         t["finishedAt"] = now()
@@ -454,7 +500,7 @@ def _execute_run(tid, ev):
         # занятость контекстного окна по последнему ответу сервера
         t["ctx"] = {"used": int(usage.get("prompt_tokens") or 0),
                     "completion": int(usage.get("completion_tokens") or 0),
-                    "worker": (w or {}).get("id"), "model": RUN_MODEL, "at": now()}
+                    "worker": (w or {}).get("id"), "model": model, "at": now()}
         sent = [k for k in ("context_length", "max_tokens", "temperature", "top_p",
                             "presence_penalty", "frequency_penalty", "reasoning_effort")
                 if k in body_last]
@@ -529,6 +575,14 @@ def _execute_run(tid, ev):
             close_pending_questions(st, tid)
             if is_child:
                 _log_run(t, "✗ Подзадача завершилась ошибкой (%s): %s\n%s" % (pstatus or "сбой", step, msg[:500]))
+                new_question(st, t, "approval",
+                              "Подзадача #%s завершилась с ошибкой и ждёт вашего решения: «%s»" % (t["id"], t.get("title") or ""),
+                              [{"id": "rework", "label": "↺ Вернуть в очередь"},
+                               {"id": "approve", "label": "Закрыть подзадачу"}],
+                              by=t.get("by"),
+                              extra={"summary": "ОШИБКА ПРОГОНА\n" + msg,
+                                     "ticketTitle": t.get("title"), "modelStatus": "error",
+                                     "errorText": msg, "checks": checks})
                 settle_parent(st, t)
             else:
                 new_question(st, t, "approval",
@@ -554,5 +608,6 @@ def start_run(tid, cont=False):
     if not m.get("ok"):
         return m
     threading.Thread(target=execute_run, args=(int(tid),), daemon=True).start()
-    return {"ok": True, "started": True, "ticketId": m["ticketId"], "model": RUN_MODEL}
+    return {"ok": True, "started": True, "ticketId": m["ticketId"],
+            "model": (m.get("worker") or {}).get("model") or RUN_MODEL}
 

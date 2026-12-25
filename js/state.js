@@ -34,6 +34,16 @@ export const worker = id => S && S.workers.find(w => w.id === id);
 export const srv = id => mcp.find(s => s.id === id);
 export const load = id => S.tickets.filter(t => t.by === id && t.status === "work").length;
 
+/* кто создал тикет: роль + воркер (а если это человек — «человек») */
+export function creatorLabel(t) {
+  if (!t) return "человек";
+  const parts = [];
+  if (t.fromRole) parts.push(t.fromRole);
+  if (t.fromWorker) parts.push(t.fromWorker);
+  if (parts.length) return parts.join(" · ");
+  return t.from || "человек";
+}
+
 export function ensureSel() {
   if (!role(selRole) && S.roles[0]) selRole = S.roles[0].id;
   if (!worker(selWorker) && S.workers[0]) selWorker = S.workers[0].id;

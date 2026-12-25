@@ -1,4 +1,4 @@
-import { $, esc, mdHtml } from "../dom.js";
+import { $, esc, mdHtml, linkify } from "../dom.js";
 import { S } from "../state.js";
 import { doRun, retry, decide, answer, restartRun } from "../actions.js";
 
@@ -108,7 +108,7 @@ export function questionPanel(box, t, tid) {
   const q = (S.questions || []).find(x => String(x.ticket) === tid && !x.answer && x.kind !== "approval");
   if (!q) return;
   addChatCard(box, "", "Вопрос от агента", q.t || "ждёт ответа", b => {
-    const p = document.createElement("div"); p.className = "tk-msg"; p.textContent = q.text || ""; b.appendChild(p);
+    const p = document.createElement("div"); p.className = "tk-msg"; p.innerHTML = linkify(q.text || ""); b.appendChild(p);
     (q.options || []).forEach(o => {
       const id = typeof o === "string" ? o : (o.id || o.label);
       const label = typeof o === "string" ? o : (o.label || o.id);

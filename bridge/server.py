@@ -11,6 +11,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from .autopilot import retry_ticket, runner_loop
 from .config import ATTACH_DIR, HERE, LOCK, PORT, RUN_MODEL, STATE_FILE, now
+from . import logs
 from .control import abort_ticket, emergency_close, resume_ticket, restart_ticket
 from .mcp import CACHE, READY, build, watch
 from .runner import start_run
@@ -18,7 +19,7 @@ from .store import (
     _mutate, _write_state, create_ticket, get_state, new_question, save_attachment, set_state,
 )
 from .tickets import answer_question, ticket_decision
-from .workers import check_worker, model_defaults
+from .workers import check_worker, list_models, model_defaults
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -99,6 +100,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self._serve_attachment(urllib.parse.unquote(p[len("/attachments/"):]))
         if p == "/api/state":
             return self._json({"state": get_state()})
+        if p == "/api/events":
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            try:
+                n = max(1, min(2000, int((q.get("tail") or ["100"])[0])))
+            except ValueError:
+                n = 100
+            return self._json({"events": logs.tail(n)})
         if p == "/api/runner":
             st = get_state()
             return self._json({"on": bool((st.get("settings") or {}).get("runner")), "model": RUN_MODEL})
@@ -110,6 +118,14 @@ class Handler(SimpleHTTPRequestHandler):
             if not w:
                 return self._json({"ok": False, "error": "воркер не найден"}, 404)
             return self._json(model_defaults(w))
+        if p == "/api/models":
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            wid = (q.get("worker") or [""])[0]
+            st = get_state()
+            w = next((x for x in st.get("workers", []) if x["id"] == wid), None)
+            if not w:
+                return self._json({"ok": False, "error": "воркер не найден"}, 404)
+            return self._json(list_models(w))
         if p == "/api/workers/health":
             st = get_state()
             with ThreadPoolExecutor(max_workers=4) as ex:
@@ -129,6 +145,12 @@ class Handler(SimpleHTTPRequestHandler):
             body = self._read_body()
         except Exception:
             return self._json({"ok": False, "error": "bad json"}, 400)
+        try:
+            logs.event("http", method="POST", path=p,
+                       ticketId=(body or {}).get("ticketId") if isinstance(body, dict) else None,
+                       hasState=isinstance(body, dict) and "tickets" in body)
+        except Exception:
+            pass
         if p == "/api/state":
             return self._json({"ok": set_state(body or {})})
         if p == "/api/runner":
@@ -137,6 +159,7 @@ class Handler(SimpleHTTPRequestHandler):
             st.setdefault("settings", {})["runner"] = on
             with LOCK:
                 _write_state(st)
+            logs.event("runner", on=on)
             return self._json({"ok": True, "on": on})
         if p == "/api/run":
             tid = (body or {}).get("ticketId")
@@ -149,6 +172,19 @@ class Handler(SimpleHTTPRequestHandler):
             if not att:
                 return self._json({"ok": False, "error": "файл не принят (пустой или больше 25 МБ)"}, 400)
             return self._json({"ok": True, "attachment": att})
+        if p == "/api/models":
+            b = body or {}
+            st = get_state()
+            w = next((x for x in st.get("workers", []) if x["id"] == b.get("workerId")), None)
+            if not w:
+                return self._json({"ok": False, "error": "воркер не найден"}, 404)
+            # берём адрес/ключ из формы, если их ещё не сохранили
+            probe = dict(w)
+            if str(b.get("url") or "").strip():
+                probe["url"] = str(b["url"]).strip()
+            if b.get("key"):
+                probe["key"] = b["key"]
+            return self._json(list_models(probe))
         if p == "/api/ticket":
             return self._json(create_ticket(body or {}))
         if p == "/api/answer":
@@ -236,6 +272,13 @@ def main():
               f"Остановите его или запустите этот на другом порту.")
         sys.exit(2)
     orphan = sweep_orphans()
+    try:
+        from .children import reconcile_waiting
+        healed = _mutate(lambda st: {"ok": True, "n": reconcile_waiting(st)})["n"]
+    except Exception as e:
+        logs.error("startup.reconcile", e)
+        healed = 0
+    logs.event("startup", port=PORT, orphan=orphan, healed=healed)
     threading.Thread(target=build, daemon=True).start()
     threading.Thread(target=watch, daemon=True).start()
     threading.Thread(target=runner_loop, daemon=True).start()

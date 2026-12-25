@@ -1,5 +1,5 @@
 import { $, esc, fmtSize, ticketFileUrl } from "../dom.js";
-import { S, role } from "../state.js";
+import { S, role, creatorLabel } from "../state.js";
 import { doRun, retry, decide, abortRun, resumeRun, restartRun, emergencyClose } from "../actions.js";
 import { addChatCard, resultPanel, questionPanel, journalPanel } from "./ticket-parts.js";
 import { childrenPanel } from "./children.js";
@@ -200,7 +200,7 @@ function renderBanner(box, t) {
 }
 
 function renderSetup(box, t, r) {
-  addChatCard(box, "", "Постановка", "человек", b => {
+  addChatCard(box, "", "Постановка", creatorLabel(t), b => {
     const m = document.createElement("div"); m.className = "tk-msg"; m.innerHTML = "<b>" + esc(t.title || "") + "</b>";
     b.appendChild(m);
     if (t.sub) {

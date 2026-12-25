@@ -47,6 +47,30 @@ export function mdHtml(s) {
   return h;
 }
 
+/* текст с кликабельными ссылками: всё экранируется, ссылки открываются в новой вкладке */
+const LINK_RE = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"'`]+|www\.[^\s<>"'`]+)/g;
+
+export function linkify(s) {
+  const raw = String(s == null ? "" : s);
+  let out = "", last = 0, m;
+  LINK_RE.lastIndex = 0;
+  while ((m = LINK_RE.exec(raw))) {
+    out += esc(raw.slice(last, m.index));
+    if (m[1] != null) {
+      // markdown-ссылка [текст](url)
+      out += '<a href="' + esc(m[2]) + '" target="_blank" rel="noopener noreferrer">' + esc(m[1]) + "</a>";
+    } else {
+      let url = m[3], tail = "";
+      const t = url.match(/[.,;:!?)\]»"']+$/);   // хвостовая пунктуация не часть ссылки
+      if (t) { tail = t[0]; url = url.slice(0, -tail.length); }
+      const href = /^www\./i.test(url) ? "https://" + url : url;
+      out += '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + "</a>" + esc(tail);
+    }
+    last = m.index + m[0].length;
+  }
+  return out + esc(raw.slice(last));
+}
+
 export function hashRoute() {
   const h = (location.hash || "#flow").slice(1);
   if (h.indexOf("board/") === 0) return { screen: "board", role: h.slice(6) };

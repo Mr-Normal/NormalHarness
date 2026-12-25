@@ -12,6 +12,7 @@ from .config import (
     STATE_FILE, TEXT_EXT, TEXT_MIME, now,
 )
 from . import runs
+from . import logs
 
 RANK = {"P0": 0, "P1": 1, "P2": 2}
 
@@ -47,7 +48,29 @@ DEFAULT_STATE = {
 }
 
 
+_last_backup = 0.0
+BACKUP_EVERY = 60.0
+
+
+def _backup_state_locked():
+    """Ротация бэкапов state.json (не чаще раза в минуту, 3 копии)."""
+    global _last_backup
+    nowts = time.time()
+    if nowts - _last_backup < BACKUP_EVERY or not os.path.exists(STATE_FILE):
+        return
+    _last_backup = nowts
+    try:
+        for src, dst in ((STATE_FILE + ".bak.2", STATE_FILE + ".bak.3"),
+                         (STATE_FILE + ".bak", STATE_FILE + ".bak.2"),
+                         (STATE_FILE, STATE_FILE + ".bak")):
+            if os.path.exists(src):
+                os.replace(src, dst)
+    except OSError as e:
+        logs.error("_backup_state_locked", e)
+
+
 def _write_state(st):
+    _backup_state_locked()
     tmp = STATE_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(st, fh, ensure_ascii=False, indent=1)
@@ -64,6 +87,19 @@ def normalize(st):
     for t in st.get("tickets") or []:
         t.setdefault("childIds", [])
         t.setdefault("parentId", None)
+        t.setdefault("movedAt", None)
+
+
+def _stamp_moves(before, st):
+    """Новый тикет или смена колонки — помечаем movedAt, чтобы доска ставила его сверху."""
+    nowts = time.time()
+    prev = before or {}
+    for t in st.get("tickets") or []:
+        tid = t.get("id")
+        if tid not in prev:
+            t["movedAt"] = nowts                 # только что создан
+        elif prev.get(tid) != t.get("status"):
+            t["movedAt"] = nowts                 # переехал между колонками
 
 
 def _read_state_locked():
@@ -78,8 +114,8 @@ def _read_state_locked():
                 st.setdefault("settings", {"runner": False})
                 normalize(st)
                 return st
-        except Exception:
-            pass
+        except Exception as e:
+            logs.error("_read_state_locked", e, note="state.json не прочитан, беру DEFAULT_STATE")
     st = json.loads(json.dumps(DEFAULT_STATE))
     _write_state(st)
     return st
@@ -94,8 +130,25 @@ def _mutate(fn):
     """Атомарная операция чтение-изменение-запись под общим LOCK."""
     with LOCK:
         st = _read_state_locked()
+        before = {t.get("id"): t.get("status") for t in st.get("tickets") or []}
         res = fn(st)
+        _stamp_moves(before, st)
         _write_state(st)
+        try:
+            after = {t.get("id"): t.get("status") for t in st.get("tickets") or []}
+            added = [i for i in after if i not in before]
+            removed = [i for i in before if i not in after]
+            moved = {str(i): "%s->%s" % (before[i], after[i])
+                     for i in after if i in before and before[i] != after[i]}
+            if added or removed or moved:
+                logs.event("state", op=getattr(fn, "__name__", "mutate"),
+                           added=added, removed=removed, moved=moved, total=len(after))
+            probs = invariant_problems(st)
+            if probs:
+                logs.event("invariant", op=getattr(fn, "__name__", "mutate"),
+                           problems=probs[:20])
+        except Exception as e:
+            logs.error("_mutate", e)
         return res
 
 
@@ -112,23 +165,20 @@ def set_state(st):
             onDisk = {}
         # страницы не должны выключать флаг автопилота устаревшей копией
         st["settings"]["runner"] = (onDisk.get("settings") or {}).get("runner", False)
-        # поля тикетов — серверные: статусы меняются по протоколу модели и
-        # утверждению постановщика; устаревшая вкладка не должна их откатывать
-        disk_t = {t.get("id"): t for t in onDisk.get("tickets") or []}
-        for t in st.get("tickets") or []:
-            d = disk_t.get(t.get("id"))
-            if not d:
-                continue
-            for k in ("status", "by", "startedAt", "thinking", "draft", "trace",
-                      "result", "log", "checks", "finishedAt", "sec", "attachments", "errorText",
-                      "parentId", "childIds", "epic", "waitReason", "aborted", "abortReason"):
-                if k in d:
-                    t[k] = d[k]
+        # тикеты — серверные целиком: создаются и меняются только через API.
+        # Устаревшая вкладка (persist при сохранении ролей/воркеров) не должна
+        # терять тикеты, созданные после того, как она загрузила состояние,
+        # и откатывать их поля.
+        if isinstance(onDisk.get("tickets"), list) and onDisk["tickets"]:
+            st["tickets"] = onDisk["tickets"]
         # вопросы и счётчик тикетов тоже серверные
         if isinstance(onDisk.get("questions"), list):
             st["questions"] = onDisk["questions"]
         if onDisk.get("nextTicketId"):
-            st["nextTicketId"] = onDisk["nextTicketId"]
+            try:
+                st["nextTicketId"] = max(int(st.get("nextTicketId") or 0), int(onDisk["nextTicketId"]))
+            except (TypeError, ValueError):
+                st["nextTicketId"] = onDisk["nextTicketId"]
         _write_state(st)
     return True
 
@@ -263,6 +313,7 @@ def build_ticket(st, body, who="человек"):
     t = {"id": tid, "role": rid, "p": p, "title": title,
          "sub": sub or ("Создан " + who + "." + (f" Вложений: {len(atts)}." if atts else "")),
          "status": "queue", "by": None, "from": who,
+         "fromRole": body.get("fromRole"), "fromWorker": body.get("fromWorker"),
          "why": str(body.get("why") or title).strip() or title,
          "done": str(body.get("done") or "Критерий готовности уточняется.").strip(),
          "attachments": atts, "parentId": parent["id"] if parent else None,
@@ -296,6 +347,35 @@ def _has_open_children(st, t):
     return False
 
 
+def invariant_problems(st):
+    """Проверка инвариантов состояния. Возвращает список текстовых нарушений."""
+    tickets = st.get("tickets") or []
+    ids = {t.get("id") for t in tickets}
+    by_id = {t.get("id"): t for t in tickets}
+    probs = []
+    for t in tickets:
+        tid = t.get("id")
+        if t.get("status") == "work" and not t.get("by"):
+            probs.append("#%s: work без воркера" % tid)
+        if t.get("status") == "queue" and t.get("by"):
+            probs.append("#%s: queue, но закреплён за %s" % (tid, t.get("by")))
+        open_kids = []
+        for cid in t.get("childIds") or []:
+            c = by_id.get(cid)
+            if c is None:
+                probs.append("#%s: childIds ссылается на несуществующий #%s" % (tid, cid))
+            elif c.get("status") != "done":
+                open_kids.append(cid)
+        pid = t.get("parentId")
+        if pid is not None and pid not in ids:
+            probs.append("#%s: parentId ссылается на несуществующий #%s" % (tid, pid))
+        if t.get("status") == "queue" and open_kids:
+            probs.append("#%s: queue с открытыми подзадачами %s" % (tid, open_kids))
+        if t.get("status") == "wait" and t.get("waitReason") == "children" and not open_kids:
+            probs.append("#%s: wait/children без открытых подзадач" % tid)
+    return probs
+
+
 def _approve_ticket_locked(st, t, action, text=""):
     """Утверждение или возврат на доработку. Вызывать под _mutate/LOCK."""
     if t.get("status") != "review":
@@ -313,9 +393,8 @@ def _approve_ticket_locked(st, t, action, text=""):
         from .children import settle_parent
         settle_parent(st, t)
     elif action == "rework":
-        t["status"] = "queue"
-        t["by"] = None
-        t["startedAt"] = None
+        from .children import requeue_ticket
+        requeue_ticket(st, t)
         _ticket_log(t, "Человек", "↺ Постановщик вернул на доработку." + ((" Комментарий: " + text[:1000]) if text else ""))
     else:
         return {"ok": False, "error": "Неизвестное действие"}
