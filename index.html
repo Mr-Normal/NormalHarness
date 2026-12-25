@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ЦЕХ — PencilBox</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark">Ц</span>
+      <span><span class="brand-name">ЦЕХ</span><br><span class="brand-sub">доски · роли · воркеры · mcp</span></span>
+    </div>
+    <div class="h">Работа</div>
+    <nav class="nav">
+      <a href="#flow" data-nav="flow">Поток человека <span class="cnt" id="flow-cnt">0</span></a>
+      <a href="#roles" data-nav="roles">Роли</a>
+      <a href="#workers" data-nav="workers">Воркеры</a>
+      <a href="#mcp" data-nav="mcp">MCP</a>
+    </nav>
+    <div class="h">Доски по ролям</div>
+    <div class="nav b-links" id="boards"></div>
+    <button class="side-btn" id="add-role" type="button">+ Создать роль</button>
+    <div class="side-note">Доски пустые: задачи создаёте вы. Воркер не запускается сам — только по кнопке «▶ Модель» или когда вы включите автопилот. Состояние хранится в state.json.</div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <span class="crumb" id="crumb">Поток человека</span>
+      <span class="topright"><span class="pill" id="pill">—</span><span class="be" id="be">бэкенд: …</span></span>
+    </header>
+
+    <main class="content">
+      <section class="screen" data-screen="flow">
+        <div class="head">
+          <div>
+            <div class="eyebrow">Поток · Человек</div>
+            <h1>Вопросы к вам</h1>
+            <p class="lede">Выберите вариант и/или напишите свой текст, приложите файлы перетаскиванием или Ctrl+V. Ответ сохраняется на диск и разблокирует тикет.</p>
+          </div>
+        </div>
+        <div class="flow" id="flow-list"></div>
+      </section>
+
+      <section class="screen" data-screen="board">
+        <div class="head">
+          <div>
+            <div class="eyebrow" id="b-eyebrow">Доска</div>
+            <h1 id="b-title">Очередь</h1>
+            <p class="lede">Создайте тикет кнопкой «+ Тикет» — форма откроется на отдельном экране со всеми полями и вложениями. Клик по карточке открывает чат тикета со всеми шагами. Автопилот по умолчанию выключен.</p>
+          </div>
+          <div class="actions">
+            <label class="sw" title="Когда включён, воркер сам берёт созданные вами тикеты по приоритету и исполняет их моделью"><input type="checkbox" id="runner-on">Автопилот</label>
+            <button class="btn pri" id="add-ticket" type="button">+ Тикет</button>
+          </div>
+        </div>
+        <div class="counts" id="b-counts"></div>
+        <div class="board-scroll"><div class="board" id="b-cols"></div></div>
+      </section>
+
+      <section class="screen" data-screen="roles">
+        <div class="head">
+          <div>
+            <div class="eyebrow">Устройство · Роли</div>
+            <h1>Роли</h1>
+            <p class="lede">Приватная инструкция, воркеры и разрешённые тулзы MCP-серверов. Всё сохраняется на диск.</p>
+          </div>
+          <div class="actions"><button class="btn pri" id="roles-add" type="button">+ Роль</button></div>
+        </div>
+        <div class="manage">
+          <div class="list" id="roles-list"></div>
+          <div class="editor" id="role-editor"></div>
+        </div>
+      </section>
+
+      <section class="screen" data-screen="workers">
+        <div class="head">
+          <div>
+            <div class="eyebrow">Устройство · Воркеры</div>
+            <h1>Воркеры</h1>
+            <p class="lede">Источник API и лимит одновременных запросов. «Проверить» делает реальный запрос /models (AnyModel) или TCP-пробу порта (локальная).</p>
+          </div>
+          <div class="actions">
+            <button class="btn" id="w-check" type="button">⚡ Проверить статус</button>
+            <button class="btn pri" id="workers-add" type="button">+ Воркер</button>
+          </div>
+        </div>
+        <div class="manage">
+          <div class="list" id="workers-list"></div>
+          <div class="editor" id="worker-editor"></div>
+        </div>
+      </section>
+
+      <section class="screen" data-screen="mcp">
+        <div class="head">
+          <div>
+            <div class="eyebrow">Устройство · MCP</div>
+            <h1>MCP-серверы</h1>
+            <p class="lede">Серверы и их тулзы подтягиваются автоматически: бэкенд обнаруживает процессы/конфиги и сам вызывает tools/list. В ролях выбирается подмножество тулзов.</p>
+          </div>
+          <div class="actions"><button class="btn" id="mcp-refresh" type="button">⟳ Обновить</button></div>
+        </div>
+        <div class="note" id="mcp-status" style="margin:0 0 14px"></div>
+        <div class="manage">
+          <div class="list" id="mcp-list"></div>
+          <div class="editor" id="mcp-editor"></div>
+        </div>
+      </section>
+
+      <section class="screen" data-screen="ticket">
+        <div class="head">
+          <div>
+            <div class="eyebrow" id="tk-eyebrow">Тикет</div>
+            <h1 id="tk-title">Тикет</h1>
+          </div>
+          <div class="actions" id="tk-actions"></div>
+        </div>
+        <div class="tk-chat" id="tk-chat"></div>
+      </section>
+
+      <section class="screen" data-screen="new">
+        <div class="head">
+          <div>
+            <div class="eyebrow">Тикет · Новый</div>
+            <h1 id="new-title">Новый тикет</h1>
+          </div>
+        </div>
+        <div id="new-ticket-wrap"></div>
+      </section>
+    </main>
+  </div>
+</div>
+<script>
+  /* ES-модули не грузятся с file:// — подсказываем, как открыть страницу */
+  if (location.protocol === "file:") {
+    document.body.innerHTML = '<div style="padding:40px;font:16px/1.6 Segoe UI,Arial,sans-serif">' +
+      '<h1>Откройте страницу через бэкенд</h1>' +
+      '<p>Запустите <code>python mcp-bridge.py</code> и откройте ' +
+      '<a href="http://127.0.0.1:8790/">http://127.0.0.1:8790/</a></p></div>';
+  }
+</script>
+<script type="module" src="js/shell.js"></script>
+</body>
+</html>

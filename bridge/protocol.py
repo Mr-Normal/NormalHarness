@@ -1,0 +1,100 @@
+"""ЦЕХ — протокол ответа модели: JSON-статус, проверки, разбор ответа."""
+import json
+import re
+
+PROTOCOL_PROMPT = (
+    "\n\nФОРМАТ ОТВЕТА — строго один JSON-объект, без markdown и текста вокруг:\n"
+    '{"status":"done|review|question|error","message":"...",'
+    '"checks":[{"name":"...","ok":true,"details":"..."}],'
+    '"question":{"text":"...","options":["..."]},'
+    '"children":[{"role":"id или имя роли","title":"...","sub":"...","done":"..."}],'
+    '"rework":[{"ticket":123,"reason":"..."}]}\n'
+    "status:\n"
+    " - done — задача выполнена и автоматические проверки пройдены; перечисли проверки в checks (name, ok, details).\n"
+    " - review — задача выполнена, но автоматических проверок нет; постановщик проверит и утвердит сам.\n"
+    " - question — нужен ответ постановщика, без него дальше нельзя; заполни question (text, options).\n"
+    " - error — выполнить невозможно; в message конкретная причина (например, тулз сломан).\n"
+    "message — короткий итог для постановщика: что сделано или что пошло не так.\n"
+    "children — если задачу нужно разбить на подзадачи (себе или подчинённым ролям), "
+    "перечисли их здесь и верни status \"wait\": родительский тикет подождёт, получит "
+    "результаты подзадач и вернётся в очередь. Поля: role (id/имя роли), title, sub, done.\n"
+    "rework — вернуть свои уже выполненные подзадачи на доработку (ticket — их id, reason).\n"
+    "Не ставь done, если критерий готовности тикета не достигнут или проверки не прошли — "
+    "используй error или review. Любой результат закрывает только постановщик."
+)
+
+STATUS_ALIASES = {
+    "done": "done", "success": "done", "completed": "done", "ok": "done",
+    "review": "review", "needs_review": "review", "approval": "review",
+    "question": "question", "need_info": "question", "clarify": "question",
+    "error": "error", "failed": "error", "failure": "error", "blocked": "error",
+    "impossible": "error",
+}
+
+
+def extract_json(text):
+    """Достаёт первый JSON-объект из ответа модели (в т.ч. из ```json блока)."""
+    s = (text or "").strip()
+    if not s:
+        return None
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, re.S)
+    if m:
+        try:
+            obj = json.loads(m.group(1))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(s):
+        if ch != "{":
+            continue
+        try:
+            obj, _end = dec.raw_decode(s[i:])
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    try:
+        obj = json.loads(s)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _as_checks(v):
+    out = []
+    if isinstance(v, list):
+        for c in v:
+            if isinstance(c, dict):
+                out.append({"name": str(c.get("name") or "проверка")[:200],
+                            "ok": bool(c.get("ok")), "details": str(c.get("details") or "")[:1500]})
+            elif isinstance(c, str):
+                out.append({"name": c[:200], "ok": True, "details": ""})
+    return out[:30]
+
+
+def parse_answer(content):
+    """Возвращает (pstatus, pmsg, checks, pquestion, parsed) по ответу модели."""
+    parsed = extract_json(content)
+    if parsed is None:
+        return ("error", "Модель вернула ответ не по протоколу (нет JSON-объекта).", [], None, None)
+    raw = str(parsed.get("status") or "").strip().lower()
+    pstatus = STATUS_ALIASES.get(raw, "error")
+    pmsg = str(parsed.get("message") or "").strip()
+    checks = _as_checks(parsed.get("checks"))
+    pquestion = None
+    q = parsed.get("question")
+    if isinstance(q, dict):
+        pquestion = {"text": str(q.get("text") or "").strip(),
+                     "options": [str(x) for x in (q.get("options") or [])][:12]}
+    if pstatus == "question" and not pquestion:
+        pquestion = {"text": pmsg or "Нужно уточнение постановщика", "options": []}
+    if pstatus == "question" and pquestion and not pquestion["text"]:
+        pquestion["text"] = pmsg or "Нужно уточнение постановщика"
+    if not pmsg:
+        pmsg = {"done": "Задача выполнена, проверки пройдены.",
+                "review": "Задача выполнена, автоматических проверок нет.",
+                "question": "Нужно уточнение постановщика.",
+                "error": "Модель сообщила об ошибке без пояснения."}.get(pstatus, "Нет сообщения.")
+    return pstatus, pmsg, checks, pquestion, parsed

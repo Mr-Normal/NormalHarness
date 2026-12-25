@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "note": "MCP-серверы, установленные локально в html/mcp. Команды запуска — абсолютные, чтобы ЦЕХ не зависел от кэшей npx/uvx и чужих клиентов.",
+  "servers": {
+    "playwright": {
+      "name": "Playwright MCP (браузер / computer-use)",
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "D:\\Dev\\projects\\AIHarness\\html\\mcp\\playwright\\node_modules\\@playwright\\mcp\\cli.js",
+        "--browser",
+        "msedge"
+      ]
+    },
+    "semgrep": {
+      "name": "Semgrep MCP (статический анализ)",
+      "command": "D:\\Dev\\projects\\AIHarness\\html\\mcp\\semgrep\\.venv\\Scripts\\semgrep.exe",
+      "args": ["mcp", "--transport", "stdio"]
+    },
+    "windows-mcp": {
+      "name": "Windows MCP (desktop computer-use)",
+      "command": "D:\\Dev\\projects\\AIHarness\\html\\mcp\\windows-mcp\\.venv\\Scripts\\windows-mcp.exe",
+      "args": ["serve", "--exclude-tools", "App,PowerShell,FileSystem"]
+    },
+    "desktop-commander": {
+      "name": "Desktop Commander (файлы / терминал)",
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": [
+        "D:\\Dev\\projects\\AIHarness\\html\\mcp\\desktop-commander\\node_modules\\@wonderwhy-er\\desktop-commander\\dist\\index.js"
+      ]
+    },
+    "unity": {
+      "name": "Unity MCP (редактор Unity)",
+      "command": "D:\\Dev\\projects\\AIHarness\\html\\mcp\\unity\\.venv\\Scripts\\mcp-for-unity.exe",
+      "args": []
+    }
+  }
+}
