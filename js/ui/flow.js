@@ -28,15 +28,20 @@ export function qItems(q) {
   return [{ text: q.text || "", options: normOpts(q.options), multi: !!q.multi }];
 }
 
+/* Вопрос человека виден в «Потоке человека», если:
+   - это вопрос корневого тикета (parentId == None), или
+   - это approval (решение «утвердить/на доработку»), даже если тикет — подзадача.
+   Вопросы подзадач (kind=question, parentId != null) адресованы родителю и скрыты. */
+export function isHumanQuestion(q) {
+  const t = S && S.tickets ? S.tickets.find(x => x.id === q.ticket) : null;
+  if (!t) return true;
+  if (t.parentId != null && q.kind !== "approval") return false;
+  return true;
+}
+
 export function renderFlow() {
   const box = $("#flow-list"); box.replaceChildren(); flowZones.clear();
-  /* Вопросы подзадач (у тикета есть parentId) адресованы родителю, а не человеку:
-     они не показываются в «Потоке человека» (старые записи без поля to — тоже скрываем). */
-  const human = q => {
-    const t = S.tickets.find(x => x.id === q.ticket);
-    return !(t && t.parentId != null);
-  };
-  const visible = S.questions.filter(human);
+  const visible = S.questions.filter(isHumanQuestion);
   const qs = visible.filter(q => !q.answer).concat(visible.filter(q => q.answer));
   if (!qs.length) {
     box.innerHTML = '<div class="empty">Вопросов пока нет. Воркер задаст вопрос, когда упрётся в решение которое может принять только человек.</div>';

@@ -6,7 +6,7 @@ import {
 } from "./state.js";
 import { getState } from "./api.js";
 import * as actions from "./actions.js";
-import { renderFlow } from "./ui/flow.js";
+import { renderFlow, isHumanQuestion } from "./ui/flow.js";
 import { renderBoard } from "./ui/board.js";
 import { renderTicket } from "./ui/ticket.js";
 import { renderNewTicket } from "./ui/new-ticket.js";
@@ -61,7 +61,7 @@ function renderSide() {
     a.innerHTML = '<span class="dot" style="--c:' + r.color + '"></span><span>' + esc(r.name) + '</span><span class="cnt">' + n + "</span>";
     bc.appendChild(a);
   });
-  const p = S.questions.filter(q => !q.answer).length;
+  const p = S.questions.filter(q => !q.answer && isHumanQuestion(q)).length;
   const c = $("#flow-cnt"); c.textContent = p; c.className = "cnt" + (p ? "" : " zero");
   const be = $("#be"); be.textContent = "бэкенд: " + (backend ? "вкл" : "выкл"); be.className = "be " + (backend ? "on" : "off");
   const working = S.tickets.filter(t => t.status === "work");
