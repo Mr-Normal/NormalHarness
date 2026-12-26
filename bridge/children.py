@@ -52,16 +52,25 @@ def children_prompt(st, parent):
                          ", ".join("%s (%s)" % (r["name"], r["id"]) for r in roles if r))
     if cq:
         lines.append("\n\nВОПРОСЫ ПОДЗАДАЧ К ТЕБЕ (ответь в JSON-поле answers: "
-                     '[{"ticket": <id подзадачи>, "text": "ответ"}]):')
+                     '[{"ticket": <id подзадачи>, "text": "ответ", "selected": ["..."]}]):')
         for ent in cq:
-            opts = []
-            for o in ent.get("options") or []:
-                lbl = (o.get("label") or o.get("id")) if isinstance(o, dict) else str(o)
-                if lbl:
-                    opts.append(lbl)
-            lines.append("• #%s «%s»: %s%s" % (
-                ent.get("ticket"), ent.get("title") or "", ent.get("text") or "",
-                (" Варианты: " + "; ".join(opts)) if opts else ""))
+            lines.append("• #%s «%s»:" % (ent.get("ticket"), ent.get("title") or ""))
+            ents = ent.get("items") or [{"text": ent.get("text") or "",
+                                        "options": ent.get("options") or [],
+                                        "multi": ent.get("multi") or False}]
+            for idx, it in enumerate(ents):
+                opts = []
+                for o in it.get("options") or []:
+                    lbl = (o.get("label") or o.get("id")) if isinstance(o, dict) else str(o)
+                    if lbl and lbl not in opts:
+                        opts.append(lbl)
+                if len(ents) > 1:
+                    lines.append("  %d) %s" % (idx + 1, it.get("text") or "пункт"))
+                elif it.get("text"):
+                    lines.append("  " + it["text"])
+                if opts:
+                    lines.append("     Варианты (%s): %s" % (
+                        "можно несколько" if it.get("multi") else "один", "; ".join(opts)))
         lines.append("Если ответа не знаешь и нужно уточнение — верни status \"question\" "
                      "с question.text: вопрос уйдёт твоему постановщику по цепочке "
                      "(у корневого тикета — человеку), а ответ вернётся тебе.")
@@ -193,7 +202,7 @@ def wake_for_child_questions(st, parent):
     return False
 
 
-def add_child_question(st, child, text, options=None):
+def add_child_question(st, child, text, options=None, items=None):
     """Ребёнок задал вопрос: не человеку, а родителю (вверх по цепочке).
 
     Вопрос кладётся в `childQuestions` родителя, ребёнок ждёт в
@@ -205,8 +214,11 @@ def add_child_question(st, child, text, options=None):
     parent = _find(st, pid)
     if not parent:
         return None
+    if not items:
+        items = [{"text": text or "", "options": list(options or []), "multi": False}]
     entry = {"ticket": child["id"], "title": child.get("title") or "",
-             "text": text or "", "options": list(options or []), "at": now()}
+             "text": text or "", "options": list(options or []),
+             "items": items, "at": now()}
     lst = parent.setdefault("childQuestions", [])
     # не дублируем один и тот же вопрос
     lst[:] = [x for x in lst if str(x.get("ticket")) != str(child["id"])]
@@ -214,10 +226,11 @@ def add_child_question(st, child, text, options=None):
     child["status"] = "wait"
     child["waitReason"] = "parent_question"
     child["parentQuestion"] = {"text": entry["text"], "options": entry["options"],
-                               "at": entry["at"], "parentId": pid}
-    _ticket_log(child, "Система", "❓ Вопрос родителю #%s (человек не нужен): %s" % (pid, entry["text"][:500]))
+                               "items": items, "at": entry["at"], "parentId": pid}
+    first = (items[0].get("text") if items else "") or entry["text"]
+    _ticket_log(child, "Система", "❓ Вопрос родителю #%s (человек не нужен): %s" % (pid, first[:500]))
     _ticket_log(parent, "Подзадача #" + str(child["id"]),
-                "❓ Вопрос к родителю (ответь в поле answers): " + entry["text"][:500])
+                "❓ Вопрос к родителю (ответь в поле answers): " + first[:500])
     wake_for_child_questions(st, parent)
     return parent
 
@@ -228,15 +241,26 @@ def answer_child_questions(st, parent, answers):
     delivered = []
     pend = parent.get("childQuestions") or []
     by_tid = {}
+
+    def _put(cid, text, selected, items=None):
+        text = str(text or "").strip()
+        if isinstance(selected, str):
+            selected = [selected]
+        selected = [str(x) for x in (selected or []) if str(x).strip()]
+        items = items if isinstance(items, list) else []
+        if text or selected or items:
+            by_tid[cid] = {"text": text, "selected": selected, "items": items}
+
     if isinstance(answers, dict):
         for k, v in answers.items():
             try:
                 cid = int(k)
             except (TypeError, ValueError):
                 continue
-            text = str(v.get("text") if isinstance(v, dict) else v or "").strip()
-            if text:
-                by_tid[cid] = text
+            if isinstance(v, dict):
+                _put(cid, v.get("text") or v.get("answer"), v.get("selected"), v.get("items"))
+            else:
+                _put(cid, v, [])
     elif isinstance(answers, list):
         for a in answers:
             if not isinstance(a, dict):
@@ -245,21 +269,56 @@ def answer_child_questions(st, parent, answers):
                 cid = int(a.get("ticket") or a.get("id"))
             except (TypeError, ValueError):
                 continue
-            text = str(a.get("text") or a.get("answer") or "").strip()
-            if text:
-                by_tid[cid] = text
+            _put(cid, a.get("text") or a.get("answer"), a.get("selected"), a.get("items"))
     remaining = []
     for entry in pend:
         cid = entry.get("ticket")
-        text = by_tid.get(cid)
+        got = by_tid.get(cid)
         child = _find(st, cid)
         if not child:
             continue
-        if not text:
+        if not got:
             remaining.append(entry)
             continue
+        # выбранные id превращаем в подписи, чтобы ребёнок понял ответ
+        labels = []
+        items = entry.get("items") or []
+        for sel in got["selected"]:
+            lab = None
+            for it in items:
+                for o in it.get("options") or []:
+                    if isinstance(o, dict) and str(o.get("id")) == sel:
+                        lab = o.get("label") or sel
+                        break
+                if lab:
+                    break
+            labels.append(lab or sel)
+        text = got["text"] or ", ".join(labels)
+        if labels and got["text"]:
+            text = ", ".join(labels) + " — " + got["text"]
+        ans_items = got.get("items") or []
+        if ans_items:
+            lines = []
+            for idx, ai in enumerate(ans_items):
+                src = items[idx] if idx < len(items) else {}
+                sel = ai.get("selected") or []
+                lab = []
+                for sid in sel:
+                    for o in src.get("options") or []:
+                        if isinstance(o, dict) and str(o.get("id")) == str(sid):
+                            lab.append(o.get("label") or str(sid))
+                            break
+                    else:
+                        lab.append(str(sid))
+                t = (ai.get("text") or "").strip()
+                if lab or t:
+                    head = src.get("text") or ("Пункт %d" % (idx + 1))
+                    lines.append(head + (": " + ", ".join(lab) if lab else "") + ((" — " + t) if t else ""))
+            if lines:
+                text = "; ".join(lines)
         child["parentAnswer"] = {"text": text, "from": parent["id"], "at": now(),
-                                 "question": entry.get("text") or ""}
+                                 "question": entry.get("text") or "",
+                                 "selected": got["selected"], "items": ans_items}
         child.pop("parentQuestion", None)
         child["waitReason"] = None
         child["errorText"] = None

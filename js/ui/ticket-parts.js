@@ -1,4 +1,4 @@
-import { $, esc, mdHtml, linkify } from "../dom.js";
+import { $, $$, esc, mdHtml, linkify } from "../dom.js";
 import { S } from "../state.js";
 import { doRun, retry, decide, answer, restartRun } from "../actions.js";
 
@@ -103,29 +103,67 @@ function copyButton(b, t) {
 }
 
 /* вопрос модели — можно ответить прямо в чате */
+const qPanelSel = new Map();    // q.id -> массив выбранных id по пунктам
+const qPanelText = new Map();   // q.id -> массив текстов по пунктам
+
 export function questionPanel(box, t, tid) {
   if (t.status !== "wait") return;
   const q = (S.questions || []).find(x => String(x.ticket) === tid && !x.answer && x.kind !== "approval");
   if (!q) return;
   addChatCard(box, "", "Вопрос от агента", q.t || "ждёт ответа", b => {
-    const p = document.createElement("div"); p.className = "tk-msg"; p.innerHTML = linkify(q.text || ""); b.appendChild(p);
-    (q.options || []).forEach(o => {
-      const id = typeof o === "string" ? o : (o.id || o.label);
-      const label = typeof o === "string" ? o : (o.label || o.id);
-      const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn sm";
-      btn.style.marginRight = "8px"; btn.style.marginTop = "8px"; btn.textContent = label;
-      btn.onclick = () => answer(q.id, id, "", []);
-      b.appendChild(btn);
+    if (q.text) { const p = document.createElement("div"); p.className = "tk-msg"; p.innerHTML = linkify(q.text); b.appendChild(p); }
+    const normOpts = opts => (opts || []).map(o => typeof o === "string"
+      ? { id: o, label: o }
+      : { id: String(o.id || o.label || ""), label: String(o.label || o.id || "") }).filter(o => o.label);
+    const items = (Array.isArray(q.items) && q.items.length)
+      ? q.items.map(it => ({ text: it.text || "", options: normOpts(it.options), multi: !!it.multi }))
+      : [{ text: q.text || "", options: normOpts(q.options), multi: !!q.multi }];
+    const prevSel = qPanelSel.get(q.id);
+    const prevText = qPanelText.get(q.id);
+    const sel = items.map((_, i) => Array.isArray(prevSel && prevSel[i]) ? prevSel[i].slice() : []);
+    const texts = items.map((_, i) => (prevText && prevText[i]) || "");
+    items.forEach((it, idx) => {
+      if (it.text && items.length > 1) {
+        const lab = document.createElement("div"); lab.className = "q-label";
+        lab.style.margin = "10px 0 4px"; lab.textContent = (idx + 1) + ". " + it.text;
+        b.appendChild(lab);
+      }
+      if (it.options.length) {
+        const o = document.createElement("div"); o.className = "q-opts";
+        it.options.forEach(v => {
+          const btn = document.createElement("button"); btn.type = "button"; btn.className = "opt";
+          if (sel[idx].includes(v.id)) btn.classList.add("selected");
+          btn.innerHTML = '<span class="k">' + esc(String(v.label).charAt(0).toUpperCase()) + "</span><span>" + esc(v.label) + "</span>";
+          btn.onclick = () => {
+            if (it.multi) {
+              sel[idx] = sel[idx].includes(v.id) ? sel[idx].filter(x => x !== v.id) : sel[idx].concat(v.id);
+            } else {
+              sel[idx] = sel[idx].length === 1 && sel[idx][0] === v.id ? [] : [v.id];
+            }
+            qPanelSel.set(q.id, sel.map(a => a.slice()));
+            $$(".opt", o).forEach((x, j) => {
+              if (sel[idx].includes(it.options[j].id)) x.classList.add("selected"); else x.classList.remove("selected");
+            });
+          };
+          o.appendChild(btn);
+        });
+        b.appendChild(o);
+      }
+      const ta = document.createElement("textarea");
+      ta.placeholder = it.options.length ? "Комментарий к пункту (необязательно)…" : "Ответ / комментарий…";
+      ta.style.cssText = "width:100%;min-height:60px;margin-top:8px;padding:10px 12px;border:1px solid var(--m-b);border-radius:7px;background:var(--w-b);font:13px/1.55 monospace";
+      ta.value = texts[idx] || "";
+      ta.addEventListener("input", () => { texts[idx] = ta.value; qPanelText.set(q.id, texts.slice()); });
+      b.appendChild(ta);
     });
-    const ta = document.createElement("textarea"); ta.id = "tk-answer-text"; ta.placeholder = "Ответ / комментарий постановщика…";
-    ta.style.cssText = "width:100%;min-height:70px;margin-top:10px;padding:10px 12px;border:1px solid var(--m-b);border-radius:7px;background:var(--w-b);font:13px/1.55 monospace";
-    b.appendChild(ta);
     const snd = document.createElement("button"); snd.type = "button"; snd.className = "btn pri"; snd.style.marginTop = "8px";
     snd.textContent = "Ответить";
     snd.onclick = () => {
-      const text = ta.value.trim();
-      if (!text) { ta.focus(); return; }
-      answer(q.id, null, text, []);
+      const answers = items.map((_, i) => ({ selected: sel[i], text: texts[i].trim() }));
+      if (!answers.some(a => a.selected.length || a.text)) { b.querySelector("textarea").focus(); return; }
+      const whole = texts.map(x => x.trim()).filter(Boolean).join("\n");
+      qPanelSel.delete(q.id); qPanelText.delete(q.id);
+      answer(q.id, null, whole, [], answers);
     };
     b.appendChild(snd);
   });

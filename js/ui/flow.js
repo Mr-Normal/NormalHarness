@@ -7,9 +7,26 @@ import { answer } from "../actions.js";
 const flowZones = new Map();
 /* Опрос состояния перерисовывает экран каждые ~2 секунды. Чтобы не терять
    выбор пользователя, черновик и прикреплённые файлы, держим их вне DOM. */
-const picked = new Map();      // q.id -> выбранный вариант
-const drafts = new Map();      // q.id -> текст комментария
+const picked = new Map();      // q.id -> массив выбранных id по пунктам (approval: строка)
+const drafts = new Map();      // q.id -> массив текстов по пунктам
 const keptFiles = new Map();   // q.id -> уже выбранные вложения
+
+/* Пункты вопроса: [{text, options:[{id,label}], multi}].
+   Поддерживает новый формат (q.items) и старый (q.text + q.options). */
+export function qItems(q) {
+  const normOpts = opts => (opts || []).map(o => typeof o === "string"
+    ? { id: o, label: o }
+    : { id: String(o.id || o.label || ""), label: String(o.label || o.id || "") })
+    .filter(o => o.label);
+  if (Array.isArray(q.items) && q.items.length) {
+    return q.items.map(it => ({
+      text: it.text || "",
+      options: normOpts(it.options),
+      multi: !!it.multi,
+    }));
+  }
+  return [{ text: q.text || "", options: normOpts(q.options), multi: !!q.multi }];
+}
 
 export function renderFlow() {
   const box = $("#flow-list"); box.replaceChildren(); flowZones.clear();
@@ -65,77 +82,204 @@ function checksList(checks) {
   return ul;
 }
 
+function optLabel(q, id) {
+  for (const it of qItems(q)) {
+    const hit = it.options.find(o => o.id === id);
+    if (hit) return hit.label;
+  }
+  if (id === "approve") return "Утвердить";
+  if (id === "rework") return "На доработку";
+  return id;
+}
+
 function answerBlock(q) {
   const a = document.createElement("div"); a.className = "q-answ";
-  let optLabel = q.answer.option || "";
-  const hit = (q.options || []).find(o => typeof o === "object" && o.id === q.answer.option);
-  if (hit) optLabel = hit.label || hit.id;
-  else if (q.answer.option === "approve") optLabel = "Утвердить";
-  else if (q.answer.option === "rework") optLabel = "На доработку";
-  if (q.answer.option) { const l = document.createElement("div"); l.className = "line"; l.innerHTML = "<b>Ответ:</b> " + esc(optLabel); a.appendChild(l); }
-  if (q.answer.text) { const l = document.createElement("div"); l.className = "line"; l.innerHTML = "<b>Комментарий:</b> " + linkify(q.answer.text); a.appendChild(l); }
-  if (q.answer.attachments && q.answer.attachments.length) {
+  const ans = q.answer || {};
+  const items = qItems(q);
+  const rendered = [];
+  if (Array.isArray(ans.items) && ans.items.length) {
+    items.forEach((it, idx) => {
+      const ai = ans.items[idx] || {};
+      const sel = Array.isArray(ai.selected) ? ai.selected : (ai.selected ? [ai.selected] : []);
+      const labels = sel.map(s => optLabel(q, s));
+      const txt = String(ai.text || "").trim();
+      if (!labels.length && !txt) return;
+      const line = document.createElement("div"); line.className = "line";
+      if (items.length > 1) {
+        const b = document.createElement("b"); b.textContent = it.text || ("Пункт " + (idx + 1));
+        line.appendChild(b); line.appendChild(document.createElement("br"));
+      }
+      if (labels.length) {
+        const b = document.createElement("b"); b.textContent = "Выбрано: ";
+        line.appendChild(b); line.appendChild(document.createTextNode(labels.join(", ")));
+        if (txt) line.appendChild(document.createElement("br"));
+      }
+      if (txt) {
+        const b = document.createElement("b"); b.textContent = "Ответ: ";
+        line.appendChild(b);
+        const span = document.createElement("span"); span.innerHTML = linkify(txt); line.appendChild(span);
+      }
+      a.appendChild(line); rendered.push(line);
+    });
+  } else if (ans.items === undefined || !Array.isArray(ans.items)) {
+    // старый формат: один option / selected / text
+    const opt = ans.option || "";
+    const selected = Array.isArray(ans.selected) ? ans.selected : [];
+    if (opt) {
+      const l = document.createElement("div"); l.className = "line";
+      l.innerHTML = "<b>Ответ:</b> " + esc(optLabel(q, opt)); a.appendChild(l);
+    }
+    if (selected.length) {
+      const l = document.createElement("div"); l.className = "line";
+      l.innerHTML = "<b>Выбрано:</b> " + esc(selected.map(s => optLabel(q, s)).join(", ")); a.appendChild(l);
+    }
+    if (ans.text && !rendered.length) {
+      const l = document.createElement("div"); l.className = "line";
+      l.innerHTML = "<b>Комментарий:</b> " + linkify(ans.text); a.appendChild(l);
+    }
+  }
+  if (ans.attachments && ans.attachments.length) {
     const l = document.createElement("div"); l.className = "line"; l.innerHTML = "<b>Файлы:</b>";
-    a.appendChild(l); a.appendChild(filesReadOnly(q.answer.attachments));
+    a.appendChild(l); a.appendChild(filesReadOnly(ans.attachments));
   }
   return a;
 }
 
 function answerForm(q, isAppr, card, body) {
-  let selected = picked.get(q.id) || null;
-  const opts = (q.options || []).map(o => typeof o === "string" ? { id: o, label: o } : { id: o.id || o.label, label: o.label || o.id });
-  if (opts.length) {
+  const items = qItems(q);
+  /* approval — один выбор (approve/rework), обычный вопрос — по каждому пункту свой выбор */
+  let sel;
+  let texts;
+  if (isAppr) {
+    sel = typeof picked.get(q.id) === "string" ? picked.get(q.id) : null;
+    texts = typeof drafts.get(q.id) === "string" ? drafts.get(q.id) : "";
+  } else {
+    let s = picked.get(q.id);
+    if (!Array.isArray(s)) s = [];
+    sel = items.map((_, i) => Array.isArray(s[i]) ? s[i].slice() : []);
+    let t = drafts.get(q.id);
+    if (typeof t === "string") t = [t];
+    if (!Array.isArray(t)) t = [];
+    texts = items.map((_, i) => t[i] || "");
+  }
+
+  if (isAppr) {
+    const opts = [{ id: "approve", label: "Утвердить" }, { id: "rework", label: "На доработку" }];
     const o = document.createElement("div"); o.className = "q-opts";
     opts.forEach(v => {
       const b = document.createElement("button"); b.type = "button"; b.className = "opt";
-      if (selected === v.id) b.classList.add("selected");
-      b.innerHTML = '<span class="k">' + esc(String(v.label).charAt(0).toUpperCase()) + "</span><span>" +
-        esc(String(v.label).replace(/^\s*\d+[.)]\s*/, "")) + "</span>";
+      if (sel === v.id) b.classList.add("selected");
+      b.innerHTML = '<span class="k">' + esc(String(v.label).charAt(0).toUpperCase()) + "</span><span>" + esc(v.label) + "</span>";
       b.onclick = () => {
-        selected = (selected === v.id ? null : v.id);
-        if (selected) picked.set(q.id, selected); else picked.delete(q.id);
+        sel = (sel === v.id ? null : v.id);
+        picked.set(q.id, sel);
         $$(".opt", o).forEach(x => x.classList.remove("selected"));
-        if (selected) b.classList.add("selected");
+        if (sel) b.classList.add("selected");
       };
       o.appendChild(b);
     });
     body.appendChild(o);
+  } else {
+    items.forEach((it, idx) => {
+      if (items.length > 1) {
+        const lab = document.createElement("div"); lab.className = "q-label";
+        lab.textContent = (idx + 1) + ". " + (it.text || ("Пункт " + (idx + 1)));
+        body.appendChild(lab);
+      } else if (it.text && it.text !== q.text) {
+        const lab = document.createElement("div"); lab.className = "q-label";
+        lab.textContent = it.text;
+        body.appendChild(lab);
+      }
+      if (it.options.length) {
+        const o = document.createElement("div"); o.className = "q-opts";
+        it.options.forEach(v => {
+          const b = document.createElement("button"); b.type = "button"; b.className = "opt";
+          if (sel[idx].includes(v.id)) b.classList.add("selected");
+          b.innerHTML = '<span class="k">' + esc(String(v.label).charAt(0).toUpperCase()) + "</span><span>" +
+            esc(String(v.label).replace(/^\s*\d+[.)]\s*/, "")) + "</span>";
+          b.onclick = () => {
+            if (it.multi) {
+              sel[idx] = sel[idx].includes(v.id) ? sel[idx].filter(x => x !== v.id) : sel[idx].concat(v.id);
+            } else {
+              sel[idx] = sel[idx].length === 1 && sel[idx][0] === v.id ? [] : [v.id];
+            }
+            picked.set(q.id, sel);
+            $$(".opt", o).forEach((x, j) => {
+              if (sel[idx].includes(it.options[j].id)) x.classList.add("selected"); else x.classList.remove("selected");
+            });
+          };
+          o.appendChild(b);
+        });
+        body.appendChild(o);
+      }
+      const ans = document.createElement("div"); ans.className = "q-ans";
+      const ta = document.createElement("textarea");
+      ta.placeholder = isAppr ? "Что не так / что доделать…"
+        : (items.length > 1 ? "Ответ / комментарий по этому пункту…" : "Можно добавить свой текст вместе с вариантом…");
+      ta.value = texts[idx] || "";
+      ta.addEventListener("input", () => {
+        texts[idx] = ta.value;
+        drafts.set(q.id, texts);
+      });
+      ans.appendChild(ta); body.appendChild(ans);
+    });
   }
-  const lab = document.createElement("div"); lab.className = "q-label";
-  lab.textContent = isAppr ? "Комментарий (обязателен для доработки)" : "Свой текст / комментарий";
-  body.appendChild(lab);
-  const ans = document.createElement("div"); ans.className = "q-ans";
-  const ta = document.createElement("textarea");
-  ta.placeholder = isAppr ? "Что не так / что доделать…" : "Можно добавить свой текст вместе с вариантом…";
-  ta.value = drafts.get(q.id) || "";
-  ta.addEventListener("input", () => {
-    if (ta.value) drafts.set(q.id, ta.value); else drafts.delete(q.id);
-  });
-  ans.appendChild(ta); body.appendChild(ans);
+
+  if (isAppr) {
+    const lab = document.createElement("div"); lab.className = "q-label";
+    lab.textContent = "Комментарий (обязателен для доработки)";
+    body.appendChild(lab);
+    const ans = document.createElement("div"); ans.className = "q-ans";
+    const ta = document.createElement("textarea");
+    ta.placeholder = "Что не так / что доделать…";
+    ta.value = texts || "";
+    ta.addEventListener("input", () => { drafts.set(q.id, ta.value); texts = ta.value; });
+    ans.appendChild(ta); body.appendChild(ans);
+  }
+
   const zone = attachZone(() => keptFiles.set(q.id, zone.items()));
   body.appendChild(zone.el);
   const kept = keptFiles.get(q.id);
   if (kept && kept.length) zone.restore(kept);
   flowZones.set(q.id, zone);
+
   const sub = document.createElement("div"); sub.className = "q-submit";
   const send = document.createElement("button"); send.type = "button"; send.className = "btn pri";
   send.textContent = isAppr ? "Отправить решение" : "Ответить";
   send.onclick = () => {
-    const text = ta.value.trim();
     if (isAppr) {
-      if (!selected) { toast("Выберите: утвердить или на доработку.", true); return; }
-      if (selected === "rework" && !text) { ta.focus(); ta.style.borderColor = "var(--r-s)"; return; }
-    } else if (!selected && !text && !zone.files.length) { ta.focus(); return; }
+      if (!sel) { toast("Выберите: утвердить или на доработку.", true); return; }
+      const text = String(texts || "").trim();
+      if (sel === "rework" && !text) {
+        const ta = $("textarea", $(".q-ans", body)); if (ta) ta.focus();
+        return;
+      }
+      send.disabled = true;
+      uploadZoneFiles(zone).then(({ ats }) => {
+        picked.delete(q.id); drafts.delete(q.id); keptFiles.delete(q.id);
+        answer(q.id, sel, text, ats);
+        send.disabled = false;
+      });
+      return;
+    }
+    const anySel = sel.some(a => a && a.length);
+    const anyText = texts.some(t => String(t || "").trim());
+    if (!anySel && !anyText && !zone.files.length) {
+      toast("Выберите вариант или напишите ответ.", true); return;
+    }
+    const answers = items.map((_, i) => ({ selected: sel[i] || [], text: String(texts[i] || "").trim() }));
+    const whole = texts.map(t => String(t || "").trim()).filter(Boolean).join("\n");
     send.disabled = true;
     uploadZoneFiles(zone).then(({ ats }) => {
       picked.delete(q.id); drafts.delete(q.id); keptFiles.delete(q.id);
-      answer(q.id, selected, text, ats);
+      answer(q.id, null, whole, ats, answers);
       send.disabled = false;
     });
   };
   sub.appendChild(send);
   const hint = document.createElement("span"); hint.className = "hint";
-  hint.textContent = isAppr ? "решение постановщика закрывает тикет или вернёт на доработку" : "вариант + свой текст + файлы";
+  hint.textContent = isAppr ? "решение постановщика закрывает тикет или вернёт на доработку"
+    : (items.length > 1 ? "можно выбрать варианты в каждом пункте и добавить текст" : "вариант + свой текст + файлы");
   sub.appendChild(hint); body.appendChild(sub);
   card.addEventListener("drop", e => { e.preventDefault(); zone.addFiles(e.dataTransfer.files); });
   card.addEventListener("dragover", e => e.preventDefault());

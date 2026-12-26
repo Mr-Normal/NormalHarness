@@ -70,6 +70,7 @@ def answer_question(body):
     option = (body or {}).get("option")
     text = str((body or {}).get("text") or "").strip()
     atts = (body or {}).get("attachments") or []
+    raw_answers = (body or {}).get("answers")
 
     def fn(st):
         q = next((x for x in (st.get("questions") or []) if str(x.get("id")) == qid), None)
@@ -77,12 +78,40 @@ def answer_question(body):
             return {"ok": False, "error": "Вопрос не найден"}
         if q.get("answer"):
             return {"ok": False, "error": "На этот вопрос уже ответили"}
-        q["answer"] = {"option": option, "text": text, "attachments": atts}
-        t = _find(st, q.get("ticket"))
         if q.get("kind") == "approval":
+            q["answer"] = {"option": option, "text": text, "attachments": atts}
+            t = _find(st, q.get("ticket"))
             if not t:
                 return {"ok": False, "error": "Тикет вопроса не найден"}
             return _approve_ticket_locked(st, t, "approve" if option == "approve" else "rework", text)
+        from .protocol import q_items
+        items = q_items(q)
+        norm = []
+        if isinstance(raw_answers, list) and raw_answers:
+            for x in raw_answers:
+                if not isinstance(x, dict):
+                    x = {"text": str(x)}
+                sel = x.get("selected") or x.get("options") or []
+                if isinstance(sel, str):
+                    sel = [sel]
+                norm.append({"selected": [str(s) for s in sel],
+                             "text": str(x.get("text") or "").strip()})
+        else:
+            sel = [str(option)] if option else []
+            norm = [{"selected": sel, "text": ""} for _ in items]
+            if norm:
+                norm[0]["text"] = text
+        while len(norm) < len(items):
+            norm.append({"selected": [], "text": ""})
+        norm = norm[:len(items)]
+        if not any(x["selected"] or x["text"] for x in norm) and not atts and not text:
+            return {"ok": False, "error": "Пустой ответ"}
+        flat = norm[0]["selected"] if norm else []
+        first_opt = flat[0] if (len(norm) == 1 and len(flat) == 1) else None
+        q["answer"] = {"option": first_opt, "selected": flat, "items": norm,
+                       "text": text or "\n".join(x["text"] for x in norm if x["text"]),
+                       "attachments": atts}
+        t = _find(st, q.get("ticket"))
         if t and t.get("status") == "wait":
             from .children import requeue_ticket
             requeue_ticket(st, t)

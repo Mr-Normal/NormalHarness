@@ -31,9 +31,10 @@ export function decide(ticketId, action, text) {
   }).catch(() => toast("Бэкенд недоступен", true));
 }
 
-export function answer(qid, option, text, attachments) {
+export function answer(qid, option, text, attachments, answers) {
   if (!backend) { toast("Бэкенд офлайн", true); return; }
-  api.answerQuestion({ questionId: qid, option, text, attachments: attachments || [] }).then(d => {
+  api.answerQuestion({ questionId: qid, option, text, attachments: attachments || [],
+    answers: answers || null }).then(d => {
     if (!d || !d.ok) toast("Не удалось: " + ((d && d.error) || "нет ответа"), true);
     else toast("Ответ сохранён.", false);
     refreshState();

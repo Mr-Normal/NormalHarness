@@ -16,7 +16,8 @@ from .children import (
 )
 from .mcp import CACHE, READY, SPECS, gc_sessions, mcp_call, role_tools
 from .protocol import (
-    PROTOCOL_PROMPT, STATUS_ALIASES, _as_checks, content_answers, extract_json, parse_answer,
+    PROTOCOL_PROMPT, STATUS_ALIASES, _as_checks, answer_summary, content_answers,
+    extract_json, parse_answer, q_items,
 )
 from .store import (
     _find, _mutate, attachment_prompt, close_pending_questions, get_state, new_question,
@@ -55,21 +56,16 @@ def _digest(t, pmsg):
 
 
 def _last_answer(st, tid):
-    """Последний ответ человека на вопрос модели по тикету: (вопрос, ответ)."""
+    """Последний ответ постановщика на вопрос модели по тикету: (вопрос, ответ)."""
     for q in reversed(st.get("questions") or []):
         if str(q.get("ticket")) != str(tid) or q.get("kind") != "question":
             continue
         ans = q.get("answer")
         if not ans:
             continue
-        option = ans.get("option") or ""
-        label = option
-        for o in q.get("options") or []:
-            if isinstance(o, dict) and o.get("id") == option:
-                label = o.get("label") or option
-                break
-        text = (ans.get("text") or "").strip()
-        return (q.get("text") or "", (text or label or "").strip())
+        qtext = "\n".join(it.get("text") or "" for it in q_items(q)
+                          if it.get("text") and len(q_items(q)) > 1) or (q.get("text") or "")
+        return (qtext, answer_summary(q))
     return ("", "")
 
 
@@ -192,9 +188,8 @@ def _execute_run(tid, ev):
     if qs:
         user += "\n\nОтветы человека по этому тикету:"
         for q in qs:
+            user += "\n- " + answer_summary(q)[:1500].replace("\n", "\n  ")
             ans = q.get("answer") or {}
-            user += "\n- Вопрос: " + str(q.get("text") or "")[:500]
-            user += "\n  Ответ: " + str(ans.get("text") or ans.get("option") or "")[:1000]
             for a in ans.get("attachments") or []:
                 user += "\n  Файл: " + str(a.get("name") or "")
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -611,22 +606,25 @@ def _execute_run(tid, ev):
             t["waitReason"] = "question"
             t["result"] = pmsg
             close_pending_questions(st, tid)
+            items = (pquestion or {}).get("items") or [{"text": (pquestion or {}).get("text") or pmsg,
+                                                        "options": [], "multi": False}]
             qt = (pquestion or {}).get("text") or pmsg
-            opts = [{"id": "opt%d" % i, "label": s}
-                    for i, s in enumerate((pquestion or {}).get("options") or [])]
+            if len(items) > 1 and not qt.strip():
+                qt = items[0].get("text") or pmsg
+            first_opts = items[0].get("options") or []
             if is_child:
                 # вопрос подзадачи уходит родителю (по цепочке до корня и человека)
-                parent = add_child_question(st, t, qt, opts)
+                parent = add_child_question(st, t, qt, first_opts, items=items)
                 if parent:
                     _log_run(t, "❓ Вопрос родителю #%s (%s)\n%s" % (parent["id"], step, qt[:500]))
                 else:
                     # родителя нет — как раньше, к человеку
-                    new_question(st, t, "question", qt, opts, by=t.get("by"),
-                                  extra={"ticketTitle": t.get("title"), "summary": pmsg})
+                    new_question(st, t, "question", qt, first_opts, by=t.get("by"),
+                                  extra={"ticketTitle": t.get("title"), "summary": pmsg, "items": items})
                     _log_run(t, "❓ Вопрос постановщику (%s)\n%s" % (step, qt[:500]))
             else:
-                new_question(st, t, "question", qt, opts, by=t.get("by"),
-                              extra={"ticketTitle": t.get("title"), "summary": pmsg})
+                new_question(st, t, "question", qt, first_opts, by=t.get("by"),
+                              extra={"ticketTitle": t.get("title"), "summary": pmsg, "items": items})
                 _log_run(t, "❓ Вопрос постановщику (%s)\n%s" % (step, qt[:500]))
         else:
             # ошибки не отдельная колонка: всё идёт в «В ожидании» к постановщику

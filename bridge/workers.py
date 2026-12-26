@@ -145,7 +145,6 @@ def runner_worker(st, ticket=None):
                     return worker_busy(st, x["id"]) < 1
             free_mine = [x for x in mine if free(x)]
             if free_mine:
-                # самый свободный (меньше всего занятых слотов), при равенстве — первый в списке роли
                 free_mine.sort(key=lambda x: worker_busy(st, x["id"]))
                 return free_mine[0]
             return mine[0]
