@@ -53,7 +53,7 @@ def cmd_broken(st):
             if cid not in ids:
                 bad.append("#%s: childIds → несуществующий #%s" % (tid, cid))
             elif by_id[cid].get("status") != "done":
-                if t.get("status") == "queue":
+                if t.get("status") == "queue" and not (t.get("childQuestions") or []):
                     bad.append("#%s: queue с открытой подзадачей #%s" % (tid, cid))
         pid = t.get("parentId")
         if pid is not None and pid not in ids:

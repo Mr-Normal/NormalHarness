@@ -23,7 +23,7 @@ def mark_run(tid, cont=False):
             return {"ok": False, "error": "Тикет не найден"}
         keep_steps = bool(cont or runs.history(tid) or t.get("runDigest"))
         from .children import open_children
-        if open_children(st, t):
+        if open_children(st, t) and not (t.get("childQuestions") or []):
             return {"ok": False, "error": "Эпик ждёт завершения подзадач"}
         w = runner_worker(st, t)
         if not w:

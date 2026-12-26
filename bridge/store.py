@@ -369,7 +369,7 @@ def invariant_problems(st):
         pid = t.get("parentId")
         if pid is not None and pid not in ids:
             probs.append("#%s: parentId ссылается на несуществующий #%s" % (tid, pid))
-        if t.get("status") == "queue" and open_kids:
+        if t.get("status") == "queue" and open_kids and not (t.get("childQuestions") or []):
             probs.append("#%s: queue с открытыми подзадачами %s" % (tid, open_kids))
         if t.get("status") == "wait" and t.get("waitReason") == "children" and not open_kids:
             probs.append("#%s: wait/children без открытых подзадач" % tid)

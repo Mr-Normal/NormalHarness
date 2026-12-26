@@ -13,7 +13,14 @@ const keptFiles = new Map();   // q.id -> уже выбранные вложен
 
 export function renderFlow() {
   const box = $("#flow-list"); box.replaceChildren(); flowZones.clear();
-  const qs = S.questions.filter(q => !q.answer).concat(S.questions.filter(q => q.answer));
+  /* Вопросы подзадач (у тикета есть parentId) адресованы родителю, а не человеку:
+     они не показываются в «Потоке человека» (старые записи без поля to — тоже скрываем). */
+  const human = q => {
+    const t = S.tickets.find(x => x.id === q.ticket);
+    return !(t && t.parentId != null);
+  };
+  const visible = S.questions.filter(human);
+  const qs = visible.filter(q => !q.answer).concat(visible.filter(q => q.answer));
   if (!qs.length) {
     box.innerHTML = '<div class="empty">Вопросов пока нет. Воркер задаст вопрос, когда упрётся в решение которое может принять только человек.</div>';
     return;

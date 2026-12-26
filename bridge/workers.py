@@ -128,7 +128,8 @@ def check_worker(w):
 def runner_worker(st, ticket=None):
     """Воркер, который может взять тикет: не на паузе, с url и ключом.
 
-    Если передан тикет — сначала берём воркеров, назначенных его роли.
+    Если передан тикет — сначала берём воркеров, назначенных его роли,
+    причём в первую очередь тех, у кого есть свободный слот (worker_busy < max).
     """
     workers = [x for x in st.get("workers", [])
                if x.get("url") and x.get("key") and not x.get("paused")]
@@ -137,8 +138,38 @@ def runner_worker(st, ticket=None):
         ids = set((r or {}).get("workerIds") or [])
         mine = [x for x in workers if x["id"] in ids]
         if mine:
+            def free(x):
+                try:
+                    return worker_busy(st, x["id"]) < int(x.get("max", 1))
+                except (TypeError, ValueError):
+                    return worker_busy(st, x["id"]) < 1
+            free_mine = [x for x in mine if free(x)]
+            if free_mine:
+                # самый свободный (меньше всего занятых слотов), при равенстве — первый в списке роли
+                free_mine.sort(key=lambda x: worker_busy(st, x["id"]))
+                return free_mine[0]
             return mine[0]
     return workers[0] if workers else None
+
+
+def available_worker(st, ticket=None):
+    """Свободный слот есть? (без запуска)."""
+    if ticket is not None:
+        w = runner_worker(st, ticket)
+        if not w:
+            return None
+        try:
+            busy = worker_busy(st, w["id"])
+            return w if busy < int(w.get("max", 1)) else None
+        except (TypeError, ValueError):
+            return w if worker_busy(st, w["id"]) < 1 else None
+    w = runner_worker(st)
+    if not w:
+        return None
+    try:
+        return w if worker_busy(st, w["id"]) < int(w.get("max", 1)) else None
+    except (TypeError, ValueError):
+        return w if worker_busy(st, w["id"]) < 1 else None
 
 
 def worker_busy(st, wid):

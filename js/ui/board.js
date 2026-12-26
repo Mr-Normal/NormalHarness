@@ -93,6 +93,7 @@ function card(t) {
       const done = kids.filter(k => k.status === "done").length;
       badge = '<span class="st-badge">ждёт подзадачи' + (kids.length ? " " + done + "/" + kids.length : "") + "</span>";
     } else if (t.waitReason === "question") badge = '<span class="st-badge">ждёт ответа</span>';
+    else if (t.waitReason === "parent_question") badge = '<span class="st-badge">ждёт родителя</span>';
     else if (t.waitReason === "paused") badge = '<span class="st-badge">на паузе</span>';
   } else if (t.status === "review") badge = '<span class="st-badge">ждёт решения</span>';
   e.innerHTML = "<h3>" + esc(t.title) + "</h3><p>" + esc(t.sub || "") + "</p>" +

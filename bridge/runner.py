@@ -11,12 +11,12 @@ from .config import (
     TRACE_KEEP, TRACE_OUT_KEEP, UA, now,
 )
 from .children import (
-    child_roles, children_of, children_prompt, create_children, open_children as _open_kids,
-    rework_children, settle_parent,
+    add_child_question, answer_child_questions, child_roles, children_of, children_prompt,
+    create_children, open_children as _open_kids, requeue_ticket, rework_children, settle_parent,
 )
 from .mcp import CACHE, READY, SPECS, gc_sessions, mcp_call, role_tools
 from .protocol import (
-    PROTOCOL_PROMPT, STATUS_ALIASES, _as_checks, extract_json, parse_answer,
+    PROTOCOL_PROMPT, STATUS_ALIASES, _as_checks, content_answers, extract_json, parse_answer,
 )
 from .store import (
     _find, _mutate, attachment_prompt, close_pending_questions, get_state, new_question,
@@ -79,7 +79,7 @@ def _continue_prompt(t, fb, digest, qa=None):
         head = ["Постановщик вернул тикет #%s на доработку." % t.get("id"),
                 "Комментарий постановщика: " + fb]
     else:
-        head = ["Продолжение работы по тикету #%s: человек ответил на вопрос модели." % t.get("id")]
+        head = ["Продолжение работы по тикету #%s: постановщик ответил на вопрос модели." % t.get("id")]
         if qa and (qa[0] or qa[1]):
             head.append("Вопрос: " + qa[0][:600])
             head.append("Ответ человека: " + qa[1][:600])
@@ -206,11 +206,24 @@ def _execute_run(tid, ev):
     hist = [m for m in runs.history(tid) if m.get("role") != "system"]
     if hist:
         messages = [{"role": "system", "content": system}] + hist
-        messages.append({"role": "user", "content": _continue_prompt(t, feedback, digest, qa)})
+        cont = _continue_prompt(t, feedback, digest, qa)
+        cp = children_prompt(st, t)
+        if cp:
+            cont += cp
+        messages.append({"role": "user", "content": cont})
     elif digest:
         # истории нет (например, перезапуск бэкенда), но выжимка осталась —
         # подмешиваем её, чтобы модель не начинала заново
         messages[1]["content"] = user + "\n\n" + _continue_prompt(t, feedback, digest, qa)
+    # ответ родителя на вопрос модели — тоже контекст продолжения
+    pa = t.get("parentAnswer") or {}
+    if pa.get("text"):
+        tail = ("\n\nОтвет постановщика (родитель #%s) на твой вопрос:\nВопрос: %s\nОтвет: %s"
+                % (pa.get("from"), str(pa.get("question") or "")[:600], str(pa.get("text") or "")[:1200]))
+        if len(messages) > 1:
+            messages[-1]["content"] = (messages[-1].get("content") or "") + tail
+        else:
+            messages[1]["content"] = user + tail
     body_last = {}
 
     def stream_once(max_tokens_override=None, think_prefix="", use_tools=True, extra=None):
@@ -484,6 +497,14 @@ def _execute_run(tid, ev):
         created = create_children(st, t, (parsed or {}).get("children") or [], by=by_label,
                                   actor_role=role_name, actor_worker=worker_name)
         reworked = rework_children(st, t, (parsed or {}).get("rework") or [], by=by_label)
+        # ответы родителя на вопросы подзадач (поле answers)
+        answered = answer_child_questions(st, t, content_answers(parsed))
+        if answered:
+            for cid in answered:
+                _log_run(t, "✅ Ответил подзадаче #%s (поле answers)" % cid)
+        # если остались вопросы подзадач без ответа — проснёмся ещё раз после ответа
+        if pstatus == "error" and t.get("childQuestions") and err is None:
+            pass
         # разбиение на подзадачи — не ошибка, даже если модель поставила status "error"
         if created and pstatus == "error" and err is None:
             pstatus = "done"
@@ -497,6 +518,7 @@ def _execute_run(tid, ev):
         t["thinking"] = (t.get("thinking") or "")[-THINK_KEEP:]
         t["checks"] = checks
         t["runDigest"] = _digest(t, pmsg)
+        t.pop("parentAnswer", None)     # ответ родителя уже учтён в этом прогоне
         # занятость контекстного окна по последнему ответу сервера
         t["ctx"] = {"used": int(usage.get("prompt_tokens") or 0),
                     "completion": int(usage.get("completion_tokens") or 0),
@@ -514,7 +536,41 @@ def _execute_run(tid, ev):
             step += f" · вызвано тулзов: {calls_total}"
         is_child = t.get("parentId") is not None
         waiting_kids = bool(created or reworked) or bool(_open_kids(st, t))
-        if pstatus in ("done", "review") and waiting_kids:
+        # остались вопросы подзадач без ответа — тикет должен проснуться снова
+        pending_cq = bool(t.get("childQuestions"))
+        if pstatus in ("done", "review") and pending_cq:
+            if answered:
+                # что-то ответил, но не всё — остаёмся в очереди
+                t["status"] = "queue"
+                t["waitReason"] = None
+                t["by"] = None
+                t["startedAt"] = None
+                t["result"] = pmsg
+                t["errorText"] = None
+                _log_run(t, "⏳ Остались вопросы подзадач (%s) — вернусь в очередь" % (
+                    ", ".join("#%s" % x.get("ticket") for x in t.get("childQuestions") or [])))
+            else:
+                # сам ответить не смог — эскалируем вопрос вверх по цепочке:
+                # родителю (он спросит своего), а у корня — человеку
+                qtext = "Вопросы моих подзадач, на которые я не могу ответить: " + "; ".join(
+                    "#%s: %s" % (x.get("ticket"), (x.get("text") or "")[:300])
+                    for x in (t.get("childQuestions") or []))
+                if is_child:
+                    gp = add_child_question(st, t, qtext, [])
+                    if gp:
+                        _log_run(t, "❓ Не могу ответить подзадачам — спросил родителя #%s" % gp["id"])
+                    else:
+                        new_question(st, t, "question", qtext, [], by=t.get("by"),
+                                      extra={"ticketTitle": t.get("title"), "summary": pmsg})
+                        t["status"] = "wait"
+                        t["waitReason"] = "question"
+                else:
+                    new_question(st, t, "question", qtext, [], by=t.get("by"),
+                                  extra={"ticketTitle": t.get("title"), "summary": pmsg})
+                    t["status"] = "wait"
+                    t["waitReason"] = "question"
+                    _log_run(t, "❓ Вопрос постановщику (%s)\n%s" % (step, qtext[:500]))
+        elif pstatus in ("done", "review") and waiting_kids:
             # эпик: пока подзадачи не готовы, он «В ожидании», а не на утверждении
             t["status"] = "wait"
             t["waitReason"] = "children"
@@ -558,9 +614,20 @@ def _execute_run(tid, ev):
             qt = (pquestion or {}).get("text") or pmsg
             opts = [{"id": "opt%d" % i, "label": s}
                     for i, s in enumerate((pquestion or {}).get("options") or [])]
-            new_question(st, t, "question", qt, opts, by=t.get("by"),
-                          extra={"ticketTitle": t.get("title"), "summary": pmsg})
-            _log_run(t, "❓ Вопрос постановщику (%s)\n%s" % (step, qt[:500]))
+            if is_child:
+                # вопрос подзадачи уходит родителю (по цепочке до корня и человека)
+                parent = add_child_question(st, t, qt, opts)
+                if parent:
+                    _log_run(t, "❓ Вопрос родителю #%s (%s)\n%s" % (parent["id"], step, qt[:500]))
+                else:
+                    # родителя нет — как раньше, к человеку
+                    new_question(st, t, "question", qt, opts, by=t.get("by"),
+                                  extra={"ticketTitle": t.get("title"), "summary": pmsg})
+                    _log_run(t, "❓ Вопрос постановщику (%s)\n%s" % (step, qt[:500]))
+            else:
+                new_question(st, t, "question", qt, opts, by=t.get("by"),
+                              extra={"ticketTitle": t.get("title"), "summary": pmsg})
+                _log_run(t, "❓ Вопрос постановщику (%s)\n%s" % (step, qt[:500]))
         else:
             # ошибки не отдельная колонка: всё идёт в «В ожидании» к постановщику
             t["status"] = "wait" if waiting_kids else "review"

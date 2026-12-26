@@ -8,7 +8,8 @@ PROTOCOL_PROMPT = (
     '"checks":[{"name":"...","ok":true,"details":"..."}],'
     '"question":{"text":"...","options":["..."]},'
     '"children":[{"role":"id или имя роли","title":"...","sub":"...","done":"..."}],'
-    '"rework":[{"ticket":123,"reason":"..."}]}\n'
+    '"rework":[{"ticket":123,"reason":"..."}],'
+    '"answers":[{"ticket":123,"text":"..."}]}\n'
     "status:\n"
     " - done — задача выполнена и автоматические проверки пройдены; перечисли проверки в checks (name, ok, details).\n"
     " - review — задача выполнена, но автоматических проверок нет; постановщик проверит и утвердит сам.\n"
@@ -21,6 +22,10 @@ PROTOCOL_PROMPT = (
     "ВАЖНО: разбиение на подзадачи — это НЕ ошибка. Не ставь error, если создал children; "
     "error только когда выполнить задачу невозможно.\n"
     "rework — вернуть свои уже выполненные подзадачи на доработку (ticket — их id, reason).\n"
+    "answers — ответы на вопросы твоих подзадач (они перечислены в контексте): "
+    "ticket — id подзадачи, text — ответ. Если не знаешь ответа и нужно уточнение — "
+    "верни status \"question\" с question.text: вопрос уйдёт твоему постановщику по цепочке "
+    "(у корневого тикета — человеку).\n"
     "Не ставь done, если критерий готовности тикета не достигнут или проверки не прошли — "
     "используй error или review. Любой результат закрывает только постановщик."
 )
@@ -76,6 +81,35 @@ def _as_checks(v):
             elif isinstance(c, str):
                 out.append({"name": c[:200], "ok": True, "details": ""})
     return out[:30]
+
+
+def content_answers(parsed):
+    """Ответы родителя на вопросы подзадач (поле answers) в едином виде."""
+    out = []
+    if not isinstance(parsed, dict):
+        return out
+    raw = parsed.get("answers")
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            try:
+                tid = int(k)
+            except (TypeError, ValueError):
+                continue
+            text = str(v.get("text") if isinstance(v, dict) else v or "").strip()
+            if text:
+                out.append({"ticket": tid, "text": text})
+    elif isinstance(raw, list):
+        for a in raw:
+            if not isinstance(a, dict):
+                continue
+            try:
+                tid = int(a.get("ticket") or a.get("id"))
+            except (TypeError, ValueError):
+                continue
+            text = str(a.get("text") or a.get("answer") or "").strip()
+            if text:
+                out.append({"ticket": tid, "text": text})
+    return out
 
 
 def parse_answer(content):
