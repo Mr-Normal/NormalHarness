@@ -43,10 +43,21 @@ export function isHumanQuestion(q) {
   return true;
 }
 
+/* Время вопроса: id вида q<мс-эпоха>, иначе answer.at / q.t. */
+function questionTime(q) {
+  const m = String(q.id || "").match(/\d{10,}/);
+  if (m) return Number(m[0]);
+  const a = q.answer && (q.answer.at || q.answer.t);
+  if (typeof a === "number") return a;
+  return Date.parse(a || q.t || "") || 0;
+}
+
 export function renderFlow() {
   const box = $("#flow-list");
   const visible = S.questions.filter(isHumanQuestion);
-  const qs = visible.filter(q => !q.answer).concat(visible.filter(q => q.answer));
+  /* История (отвеченные, в т.ч. утверждения результата) — самые новые сверху. */
+  const answered = visible.filter(q => q.answer).sort((a, b) => questionTime(b) - questionTime(a));
+  const qs = visible.filter(q => !q.answer).concat(answered);
   if (!qs.length) {
     const e = document.createElement("div");
     e.className = "empty";
