@@ -3,6 +3,9 @@ import { $, esc } from "../dom.js";
 
 const WAITING = ["review", "wait", "hold"];
 const DONE_VISIBLE = 5;     // сколько готовых показываем всегда, остальные — под спойлером
+/* Спойлер «ещё N готовых» должен оставаться открытым при перерисовке доски
+   по опросу состояния (иначе он схлопывается каждые ~2 секунды). */
+const openMore = new Set();
 
 /* Новые и только что перемещённые тикеты должны быть сверху:
    сортируем по времени последнего события (createdAt/updatedAt/movedAt). */
@@ -42,10 +45,10 @@ export function renderBoard(roleId) {
   box.appendChild(col("Очередь", q.length, "", q.map(card), "Пусто: задачу создаёте вы"));
   box.appendChild(col("В работе", w.length, "live", w.map(card), "Пусто: воркер не занят"));
   box.appendChild(col("В ожидании", wait.length, "live", wait.map(card), "Пусто: нет тикетов, ждущих решения"));
-  box.appendChild(col("Готово", d.length, "", d.map(card), "Пусто", DONE_VISIBLE));
+  box.appendChild(col("Готово", d.length, "", d.map(card), "Пусто", DONE_VISIBLE, "done:" + r.id));
 }
 
-function col(title, n, live, cards, emptyText, collapseAfter) {
+function col(title, n, live, cards, emptyText, collapseAfter, key) {
   const s = document.createElement("section");
   s.innerHTML = '<div class="col-head"><strong>' + title + '</strong><span class="n ' + live + '">' + n + "</span></div>";
   const b = document.createElement("div"); b.className = "col-body";
@@ -55,6 +58,12 @@ function col(title, n, live, cards, emptyText, collapseAfter) {
   else b.innerHTML = '<div class="empty">' + esc(emptyText || "Пусто") + "</div>";
   if (tail.length) {
     const d = document.createElement("details"); d.className = "col-more";
+    if (key) {
+      d.open = openMore.has(key);
+      d.addEventListener("toggle", () => {
+        if (d.open) openMore.add(key); else openMore.delete(key);
+      });
+    }
     const sum = document.createElement("summary");
     sum.textContent = "ещё " + tail.length + " готов" + (tail.length === 1 ? "ый" : "ых");
     d.appendChild(sum);

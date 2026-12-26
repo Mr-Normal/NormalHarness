@@ -5,6 +5,11 @@ import { answer } from "../actions.js";
 
 /* ── flow ── */
 const flowZones = new Map();
+/* Опрос состояния перерисовывает экран каждые ~2 секунды. Чтобы не терять
+   выбор пользователя, черновик и прикреплённые файлы, держим их вне DOM. */
+const picked = new Map();      // q.id -> выбранный вариант
+const drafts = new Map();      // q.id -> текст комментария
+const keptFiles = new Map();   // q.id -> уже выбранные вложения
 
 export function renderFlow() {
   const box = $("#flow-list"); box.replaceChildren(); flowZones.clear();
@@ -70,15 +75,21 @@ function answerBlock(q) {
 }
 
 function answerForm(q, isAppr, card, body) {
-  let selected = null;
+  let selected = picked.get(q.id) || null;
   const opts = (q.options || []).map(o => typeof o === "string" ? { id: o, label: o } : { id: o.id || o.label, label: o.label || o.id });
   if (opts.length) {
     const o = document.createElement("div"); o.className = "q-opts";
     opts.forEach(v => {
       const b = document.createElement("button"); b.type = "button"; b.className = "opt";
+      if (selected === v.id) b.classList.add("selected");
       b.innerHTML = '<span class="k">' + esc(String(v.label).charAt(0).toUpperCase()) + "</span><span>" +
         esc(String(v.label).replace(/^\s*\d+[.)]\s*/, "")) + "</span>";
-      b.onclick = () => { selected = (selected === v.id ? null : v.id); $$(".opt", o).forEach(x => x.classList.remove("selected")); if (selected) b.classList.add("selected"); };
+      b.onclick = () => {
+        selected = (selected === v.id ? null : v.id);
+        if (selected) picked.set(q.id, selected); else picked.delete(q.id);
+        $$(".opt", o).forEach(x => x.classList.remove("selected"));
+        if (selected) b.classList.add("selected");
+      };
       o.appendChild(b);
     });
     body.appendChild(o);
@@ -89,8 +100,16 @@ function answerForm(q, isAppr, card, body) {
   const ans = document.createElement("div"); ans.className = "q-ans";
   const ta = document.createElement("textarea");
   ta.placeholder = isAppr ? "Что не так / что доделать…" : "Можно добавить свой текст вместе с вариантом…";
+  ta.value = drafts.get(q.id) || "";
+  ta.addEventListener("input", () => {
+    if (ta.value) drafts.set(q.id, ta.value); else drafts.delete(q.id);
+  });
   ans.appendChild(ta); body.appendChild(ans);
-  const zone = attachZone(); body.appendChild(zone.el); flowZones.set(q.id, zone);
+  const zone = attachZone(() => keptFiles.set(q.id, zone.items()));
+  body.appendChild(zone.el);
+  const kept = keptFiles.get(q.id);
+  if (kept && kept.length) zone.restore(kept);
+  flowZones.set(q.id, zone);
   const sub = document.createElement("div"); sub.className = "q-submit";
   const send = document.createElement("button"); send.type = "button"; send.className = "btn pri";
   send.textContent = isAppr ? "Отправить решение" : "Ответить";
@@ -102,6 +121,7 @@ function answerForm(q, isAppr, card, body) {
     } else if (!selected && !text && !zone.files.length) { ta.focus(); return; }
     send.disabled = true;
     uploadZoneFiles(zone).then(({ ats }) => {
+      picked.delete(q.id); drafts.delete(q.id); keptFiles.delete(q.id);
       answer(q.id, selected, text, ats);
       send.disabled = false;
     });

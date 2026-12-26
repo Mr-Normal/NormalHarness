@@ -1,8 +1,10 @@
 import { BRIDGE } from "./config.js";
 import { esc, fmtSize } from "./dom.js";
 
-/* Зона вложений: перетаскивание, выбор файлов, Ctrl+V (через addFiles). */
-export function attachZone() {
+/* Зона вложений: перетаскивание, выбор файлов, Ctrl+V (через addFiles).
+   onChange нужен экранам, которые перерисовываются по опросу состояния:
+   чтобы не терять уже выбранные файлы. */
+export function attachZone(onChange) {
   const files = [];
   const wrap = document.createElement("div"); wrap.className = "az";
   const drop = document.createElement("div"); drop.className = "az-drop"; drop.tabIndex = 0;
@@ -26,6 +28,7 @@ export function attachZone() {
       e.appendChild(rm);
       list.appendChild(e);
     });
+    if (onChange) { try { onChange(); } catch (e) { /* noop */ } }
   }
 
   function readFile(f, item) {
@@ -54,7 +57,11 @@ export function attachZone() {
   ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", e => { e.stopPropagation(); addFiles(e.dataTransfer.files); });
-  return { el: wrap, files, addFiles };
+  return {
+    el: wrap, files, addFiles,
+    items: () => files.slice(),
+    restore: list => { (list || []).forEach(x => files.push(x)); refresh(); },
+  };
 }
 
 export function filesReadOnly(files) {
