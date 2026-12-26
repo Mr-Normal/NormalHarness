@@ -85,7 +85,38 @@ def _compact(messages):
             total -= len(str(out[j].get("content") or ""))
             j += 1
         cut = j
-    return out[cut:]
+    out = out[cut:]
+    # После обрезки хвост может начинаться с tool-сообщений без парного
+    # assistant/tool_calls — строгие API отвечают 400 «tool message has no name
+    # and no matching tool_call_id». Дополняем имя тулза по tool_calls из
+    # исходного диалога, а осиротевшие tool-сообщения без пары выбрасываем.
+    names = {}
+    for m in messages:
+        if m.get("role") == "assistant":
+            for tc in m.get("tool_calls") or []:
+                names[tc.get("id")] = (tc.get("function") or {}).get("name") or ""
+    for m in out:
+        if m.get("role") == "tool" and not m.get("name"):
+            nm = names.get(m.get("tool_call_id"))
+            if nm:
+                m["name"] = nm
+    fixed = []
+    pending = set()     # id вызовов из последнего assistant с tool_calls
+    for m in out:
+        role = m.get("role")
+        if role == "assistant":
+            pending = {tc.get("id") for tc in (m.get("tool_calls") or []) if tc.get("id")}
+            fixed.append(m)
+        elif role == "tool":
+            tid = m.get("tool_call_id")
+            if tid and tid in pending:
+                fixed.append(m)
+                pending.discard(tid)
+            # иначе — tool без парного вызова: выбрасываем
+        else:
+            pending = set()
+            fixed.append(m)
+    return fixed
 
 
 def _path(tid):
@@ -121,6 +152,7 @@ def history(tid):
         with open(_path(tid), encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, list) and data:
+            data = _compact(data)
             with _lock:
                 _hist[tid] = data
             return list(data)
