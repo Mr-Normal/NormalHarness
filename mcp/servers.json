@@ -8,7 +8,8 @@
       "args": [
         "D:\\Dev\\projects\\AIHarness\\html\\mcp\\playwright\\node_modules\\@playwright\\mcp\\cli.js",
         "--browser",
-        "msedge"
+        "chrome",
+        "--headless"
       ]
     },
     "semgrep": {

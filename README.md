@@ -31,7 +31,7 @@ python mcp-bridge.py            # или: python mcp-bridge.py 8790
     "playwright": {
       "name": "Playwright MCP (браузер / computer-use)",
       "command": "node",
-      "args": ["mcp/playwright/node_modules/@playwright/mcp/cli.js", "--browser", "msedge"]
+      "args": ["mcp/playwright/node_modules/@playwright/mcp/cli.js", "--browser", "chrome", "--headless"]
     }
   }
 }
