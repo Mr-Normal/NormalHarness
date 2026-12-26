@@ -17,6 +17,8 @@ function postText(path, payload) {
 }
 
 export const getState = () => fetch(BRIDGE + "/api/state").then(r => r.json());
+export const getOverview = focus => fetch(BRIDGE + "/api/overview" +
+  (focus != null && focus !== "" ? "?focus=" + encodeURIComponent(focus) : "")).then(r => r.json());
 export const saveState = state => postJson("/api/state", state);
 export const getHealth = () => fetch(BRIDGE + "/api/workers/health").then(r => r.json());
 export const getMcp = refresh => {

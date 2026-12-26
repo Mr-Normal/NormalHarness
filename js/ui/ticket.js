@@ -5,6 +5,7 @@ import { addChatCard, resultPanel, questionPanel, journalPanel } from "./ticket-
 import { childrenPanel } from "./children.js";
 import { BRIDGE } from "../config.js";
 import { getModelDefaults } from "../api.js";
+import { patchChildren, sigKey } from "../patch.js";
 
 /* лимиты контекста по воркеру — тянем из API один раз и кэшируем */
 const ctxLimits = {};
@@ -38,7 +39,7 @@ function renderCtx(box, t) {
     };
     paint(ctxLimits[c.worker] || null);
     ctxLimit(t).then(lim => { if (lim) paint(lim); });
-  });
+  }, sigKey("ctx", t.ctx || {}));
   card.classList.add("tk-ctx-card");
 }
 
@@ -67,30 +68,34 @@ export function renderTicket(id) {
   } : null;
 
   renderActions(t, work);
-  box.replaceChildren();
-  renderBanner(box, t);
-  renderCtx(box, t);
-  renderSetup(box, t, r);
-  childrenPanel(box, t, r);
-  renderTrace(box, t);
+  /* Собираем новые карточки в стороне и точечно применяем к чату: неизменившиеся
+     карточки (с полями ввода, выделением, открытыми спойлерами) остаются теми же
+     DOM-узлами. */
+  const next = document.createElement("div");
+  renderBanner(next, t);
+  renderCtx(next, t);
+  renderSetup(next, t, r);
+  childrenPanel(next, t, r);
+  renderTrace(next, t);
   if (showThink) {
-    addChatCard(box, "", work ? "Размышление модели · печатается" : "Размышление модели",
+    addChatCard(next, "", work ? "Размышление модели · печатается" : "Размышление модели",
       (t.thinking ? t.thinking.length + " симв." : "ждём…"), b => {
         const th = document.createElement("div"); th.className = "tk-think-box"; th.id = "tk-think";
         th.textContent = t.thinking || "";
         b.appendChild(th);
-      });
+      }, sigKey("think", [work ? 1 : 0, t.thinking || ""]));
   }
   if (work && t.draft) {
-    addChatCard(box, "", "Ответ печатается…", t.draft.length + " симв.", b => {
+    addChatCard(next, "", "Ответ печатается…", t.draft.length + " симв.", b => {
       const d = document.createElement("div"); d.className = "tk-result"; d.id = "tk-draft";
       d.textContent = t.draft;
       b.appendChild(d);
-    });
+    }, sigKey("draft", t.draft || ""));
   }
-  resultPanel(box, t);
-  questionPanel(box, t, tid);
-  journalPanel(box, t);
+  resultPanel(next, t);
+  questionPanel(next, t, tid);
+  journalPanel(next, t);
+  patchChildren(box, Array.from(next.children));
 
   if (work && prevScroll) {
     const th = $("#tk-think");
@@ -168,40 +173,47 @@ function renderActions(t, work) {
   const back = document.createElement("span"); back.className = "tk-back"; back.style.margin = "0";
   back.textContent = "← Доска"; back.onclick = () => { location.hash = "#board/" + encodeURIComponent(t.role); };
   acts.appendChild(back);
-  const a = $("#tk-actions"); a.replaceChildren(); a.appendChild(acts);
+  const a = $("#tk-actions");
+  const sig = sigKey("acts", [t.status, t.waitReason || "", work ? 1 : 0, t.errorText ? 1 : 0,
+    (t.childIds || []).map(cid => {
+      const k = S.tickets.find(x => x.id === cid);
+      return cid + ":" + (k ? k.status : "");
+    }).join(",")]);
+  if (a.dataset.key === sig) return;
+  a.dataset.key = sig;
+  a.replaceChildren(acts);
 }
 
 function renderBanner(box, t) {
+  let b = null;
   if (t.status === "done" && t.aborted) {
-    const b = document.createElement("div"); b.className = "tk-banner err";
+    b = document.createElement("div"); b.className = "tk-banner err";
     b.textContent = "⛔ Тикет закрыт аварийно" + (t.abortReason ? ": " + t.abortReason : "") + ".";
-    box.appendChild(b);
   } else if (t.status === "review" && t.errorText) {
-    const b = document.createElement("div"); b.className = "tk-banner err";
+    b = document.createElement("div"); b.className = "tk-banner err";
     b.textContent = "Прогон завершился ошибкой. Тикет ждёт вашего решения: повторить запуск или закрыть.";
-    box.appendChild(b);
   } else if (t.status === "review") {
-    const b = document.createElement("div"); b.className = "tk-banner warn";
+    b = document.createElement("div"); b.className = "tk-banner warn";
     b.textContent = "Результат ждёт вашего утверждения. Тикет закроется только после кнопки «Утвердить» — или вернётся на доработку с комментарием.";
-    box.appendChild(b);
   } else if (t.status === "wait" && t.waitReason === "paused") {
-    const b = document.createElement("div"); b.className = "tk-banner warn";
+    b = document.createElement("div"); b.className = "tk-banner warn";
     b.textContent = "Прогон прерван человеком. «Продолжить» вернёт модель к тому же месту (контекст прогона сохранён), «С чистого листа» — начнёт задачу заново.";
-    box.appendChild(b);
   } else if (t.status === "wait" && t.waitReason === "children") {
-    const b = document.createElement("div"); b.className = "tk-banner warn";
+    b = document.createElement("div"); b.className = "tk-banner warn";
     b.textContent = "Эпик ждёт завершения подзадач. Когда все они будут готовы, тикет вернётся в очередь — можно будет подвести итог.";
-    box.appendChild(b);
   } else if (t.status === "wait") {
-    const b = document.createElement("div"); b.className = "tk-banner warn";
+    b = document.createElement("div"); b.className = "tk-banner warn";
     b.textContent = "Тикет ждёт ответа постановщика на вопрос — ответьте в «Потоке человека».";
+  }
+  if (b) {
+    b.dataset.key = sigKey("banner", [t.status, t.waitReason || "", t.aborted ? 1 : 0,
+      t.abortReason || "", t.errorText ? 1 : 0].join("|"));
     box.appendChild(b);
   }
 }
 
 function renderSetup(box, t, r) {
-  addChatCard(box, "", "Постановка", creatorLabel(t), b => {
-    const m = document.createElement("div"); m.className = "tk-msg"; m.innerHTML = "<b>" + esc(t.title || "") + "</b>";
+  addChatCard(box, "", "Постановка", creatorLabel(t), b => {    const m = document.createElement("div"); m.className = "tk-msg"; m.innerHTML = "<b>" + esc(t.title || "") + "</b>";
     b.appendChild(m);
     if (t.sub) {
       const s = document.createElement("div"); s.className = "tk-muted"; s.style.marginTop = "8px";
@@ -215,7 +227,8 @@ function renderSetup(box, t, r) {
       (t.done ? '<span class="ch">готовность: ' + esc(t.done) + "</span>" : "");
     b.appendChild(meta);
     if ((t.attachments || []).length) b.appendChild(attachmentsList(t.attachments));
-  });
+  }, sigKey("setup", [t.id, t.title || "", t.sub || "", t.status, t.p || "", t.role,
+    t.why || "", t.done || "", t.attachments || [], creatorLabel(t)].join("|")));
 }
 
 function attachmentsList(atts) {
@@ -275,7 +288,7 @@ function renderTrace(box, t) {
       ul.appendChild(li);
     });
     b.appendChild(ul);
-  });
+  }, sigKey("trace", tr));
 }
 
 /* Открытые спойлеры переживают перерисовку чата во время прогона. */

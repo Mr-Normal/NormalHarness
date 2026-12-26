@@ -22,6 +22,37 @@ from .tickets import answer_question, ticket_decision
 from .workers import check_worker, list_models, model_defaults
 
 
+# Поля тикетов, которых достаточно доскам/потоку/сайдбару. Тяжёлые поля
+# (thinking, trace, draft, log, result, checks, runDigest, attachments, ctx)
+# отдаются только в /api/state (полный) и в /api/overview?focus=<id> для чата тикета.
+_LIGHT_TICKET_KEYS = (
+    "id", "role", "p", "title", "sub", "status", "waitReason", "by",
+    "parentId", "childIds", "epic", "movedAt", "from", "fromRole", "fromWorker",
+    "errorText", "startedAt", "finishedAt", "sec", "aborted", "abortReason",
+    "childQuestions", "parentQuestion",
+)
+
+
+def _light_state(st, focus=None):
+    """Лёгкая копия состояния для опроса UI (без тяжёлых полей тикетов)."""
+    tickets = []
+    for t in st.get("tickets") or []:
+        tickets.append({k: t[k] for k in _LIGHT_TICKET_KEYS if k in t})
+    out = {
+        "roles": st.get("roles") or [],
+        "workers": st.get("workers") or [],
+        "tickets": tickets,
+        "questions": st.get("questions") or [],
+        "settings": st.get("settings") or {},
+        "nextTicketId": st.get("nextTicketId"),
+    }
+    if focus is not None and str(focus) != "":
+        ft = next((t for t in st.get("tickets") or [] if str(t.get("id")) == str(focus)), None)
+        if ft is not None:
+            out["focus"] = ft
+    return out
+
+
 class Handler(SimpleHTTPRequestHandler):
     # на Windows реестр иногда отдаёт .js как text/plain — браузер откажется
     # грузить ES-модули, поэтому MIME задаём явно
@@ -100,6 +131,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self._serve_attachment(urllib.parse.unquote(p[len("/attachments/"):]))
         if p == "/api/state":
             return self._json({"state": get_state()})
+        if p == "/api/overview":
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            focus = (q.get("focus") or [None])[0]
+            return self._json({"state": _light_state(get_state(), focus)})
         if p == "/api/events":
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             try:

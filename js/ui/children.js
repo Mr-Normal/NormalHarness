@@ -1,6 +1,7 @@
 import { $, esc } from "../dom.js";
 import { S, role } from "../state.js";
 import { addSubtask } from "../actions.js";
+import { sigKey } from "../patch.js";
 
 const ST_LABEL = { queue: "в очереди", work: "в работе", review: "на проверке", wait: "ждёт", done: "готово" };
 
@@ -12,6 +13,8 @@ export function childrenPanel(box, t, r) {
   const kids = (t.childIds || []).map(childTicket).filter(Boolean);
   if (!parent && !kids.length && !subRoles(r).length) return;
   const card = document.createElement("section"); card.className = "tk-card";
+  card.dataset.key = sigKey("kids", [t.id, t.parentId, kids.map(k => [k.id, k.status, k.title, k.role, k.result || ""]),
+    subRoles(r).map(x => x.id)].join("|"));
   const cap = document.createElement("div"); cap.className = "tk-cap2";
   cap.innerHTML = "<span>Подзадачи</span>" + (kids.length ? '<span class="st">' + kids.filter(k => k.status === "done").length + " / " + kids.length + " готово</span>" : "");
   const body = document.createElement("div"); body.className = "tk-body";

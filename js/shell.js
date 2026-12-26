@@ -4,7 +4,7 @@ import {
   ensureSel, setOnChange, setReconnect, worker, load, bootState, rerender,
   setS, setBackend,
 } from "./state.js";
-import { getState } from "./api.js";
+import { getOverview } from "./api.js";
 import * as actions from "./actions.js";
 import { renderFlow, isHumanQuestion } from "./ui/flow.js";
 import { renderBoard } from "./ui/board.js";
@@ -83,6 +83,70 @@ export function bindShellEvents() {
   $("#add-ticket").onclick = () => { location.hash = "#ticket-new"; };
 }
 
+/* Пользователь сейчас печатает / выделяет текст / тянет мышь — опрос не должен
+   перерисовывать DOM: иначе теряется фокус, ввод и выделение. */
+let pointerDown = false;
+window.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+window.addEventListener("pointerup", () => { pointerDown = false; }, true);
+window.addEventListener("pointercancel", () => { pointerDown = false; }, true);
+window.addEventListener("blur", () => { pointerDown = false; });
+
+function userBusy() {
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" ||
+             ae.tagName === "SELECT" || ae.isContentEditable)) return true;
+  const sel = window.getSelection && window.getSelection();
+  if (sel && sel.rangeCount && String(sel).length > 0) return true;
+  return pointerDown;
+}
+
+/* Лёгкая подпись «того, что реально видно на экране». State меняется каждую
+   секунду (draft/trace/thinking бегущих прогонов), но доска и поток от этого
+   перерисовываться не должны. */
+function lightTicketSig(t) {
+  return [t.id, t.role, t.p, t.title, t.sub, t.status, t.waitReason || "",
+    t.by || "", t.parentId == null ? "" : t.parentId, (t.childIds || []).join(","),
+    t.movedAt || "", t.errorText || "", (t.childQuestions || []).length].join("|");
+}
+
+function screenSignature(screen, id, state) {
+  if (!state) return "";
+  const roles = (state.roles || []).map(r => [r.id, r.name, r.color].join(":")).join(",");
+  const workers = (state.workers || []).map(w => [w.id, w.name, w.max].join(":")).join(",");
+  if (screen === "flow") {
+    return "q:" + JSON.stringify(state.questions || []) + "|r:" + roles + "|w:" + workers;
+  }
+  if (screen === "board") {
+    return "t:" + (state.tickets || []).map(lightTicketSig).join(";") +
+      "|r:" + roles + "|w:" + workers +
+      "|s:" + JSON.stringify(state.settings || {});
+  }
+  if (screen === "ticket") {
+    const t = (state.tickets || []).find(x => String(x.id) === String(id)) || null;
+    const qs = (state.questions || []).filter(q => String(q.ticket) === String(id));
+    return "t:" + JSON.stringify(t) + "|q:" + JSON.stringify(qs) + "|r:" + roles + "|w:" + workers;
+  }
+  return "";
+}
+
+/* /api/overview отдаёт тикеты без тяжёлых полей. Сохраняем уже загруженные
+   тяжёлые поля (trace/log/thinking/draft/result) от предыдущего полного state,
+   а для открытого тикета берём полную версию из focus. */
+function mergeOverview(next, focusTicket) {
+  const prev = new Map(((S && S.tickets) || []).map(t => [t.id, t]));
+  const tickets = (next.tickets || []).map(lt => {
+    const p = prev.get(lt.id);
+    return p ? Object.assign({}, p, lt) : lt;
+  });
+  if (focusTicket) {
+    const i = tickets.findIndex(t => String(t.id) === String(focusTicket.id));
+    if (i >= 0) tickets[i] = focusTicket; else tickets.push(focusTicket);
+  }
+  next.tickets = tickets;
+  delete next.focus;
+  return next;
+}
+
 function startIntervals() {
   setInterval(() => {
     $$("[data-start]").forEach(el => {
@@ -94,25 +158,27 @@ function startIntervals() {
   let lastPoll = 0;
   setInterval(() => {
     if (!S) return;
-    const focus = document.activeElement;
-    if (focus && (focus.tagName === "INPUT" || focus.tagName === "TEXTAREA" || focus.tagName === "SELECT")) return;
     const nowMs = Date.now();
     if (nowMs - lastPoll < 1500) return;
-    lastPoll = nowMs;
     const h = hashRoute();
     const liveScreen = h.screen === "board" || h.screen === "ticket" || h.screen === "flow";
     const want = !backend || liveScreen;
     if (!want) return;
+    if (userBusy()) return;               // не трогаем DOM, пока пользователь работает
+    lastPoll = nowMs;
     const wasOff = !backend;
-    getState().then(d => {
-      if (d && d.state) {
-        const changed = JSON.stringify(d.state) !== JSON.stringify(S);
-        if (!wasOff) {
-          setBackend(true);
-          setS(d.state);
-          if (changed) rerender();
-        }
-      }
+    const focusId = h.screen === "ticket" ? h.id : null;
+    getOverview(focusId).then(d => {
+      if (!d || !d.state) return;
+      if (userBusy()) return;             // пользователь начал взаимодействовать, пока шёл запрос
+      const h2 = hashRoute();
+      if (h2.screen !== h.screen || String(h2.id || "") !== String(h.id || "")) return;
+      const next = mergeOverview(d.state, d.state.focus || null);
+      const oldSig = screenSignature(h.screen, h.id, S);
+      const newSig = screenSignature(h2.screen, h2.id, next);
+      setBackend(true);
+      setS(next);
+      if (wasOff || oldSig !== newSig) rerender();
     }).catch(() => {});
   }, 2000);
 }

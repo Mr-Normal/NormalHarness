@@ -1,10 +1,12 @@
 import { $, $$, esc, mdHtml, linkify } from "../dom.js";
 import { S } from "../state.js";
 import { doRun, retry, decide, answer, restartRun } from "../actions.js";
+import { sigKey } from "../patch.js";
 
-/* общий конструктор карточки чата */
-export function addChatCard(box, cls, cap, st, fill) {
+/* общий конструктор карточки чата; key обязателен для точечного патча */
+export function addChatCard(box, cls, cap, st, fill, key) {
   const c = document.createElement("section"); c.className = "tk-card " + cls;
+  if (key) c.dataset.key = key;
   const capEl = document.createElement("div"); capEl.className = "tk-cap2";
   capEl.innerHTML = "<span>" + cap + "</span>" + (st ? '<span class="st">' + esc(st) + "</span>" : "");
   const bodyEl = document.createElement("div"); bodyEl.className = "tk-body";
@@ -46,7 +48,8 @@ export function resultPanel(box, t) {
     if (t.status === "review" && isErr) errorDecision(b, t);
     else if (t.status === "review") reviewDecision(b, t);
     else copyButton(b, t);
-  });
+  }, sigKey("result", [t.status, t.result || "", t.errorText || "", t.checks || [],
+    t.sec || "", t.finishedAt || "", t.aborted ? 1 : 0].join("|")));
 }
 
 function errorDecision(b, t) {
@@ -166,7 +169,8 @@ export function questionPanel(box, t, tid) {
       answer(q.id, null, whole, [], answers);
     };
     b.appendChild(snd);
-  });
+  }, sigKey("question", [q.id, q.text || "", q.options || [], q.items || [],
+    q.multi ? 1 : 0, q.t || "", q.summary || ""].join("|")));
 }
 
 /* журнал тикета */
@@ -180,5 +184,5 @@ export function journalPanel(box, t) {
       ul.appendChild(li);
     });
     b.appendChild(ul);
-  });
+  }, sigKey("journal", t.log.slice(-12)));
 }

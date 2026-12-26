@@ -2,6 +2,7 @@ import { S, role, worker } from "../state.js";
 import { $, $$, esc, toast, hashRoute, linkify } from "../dom.js";
 import { attachZone, filesReadOnly, uploadZoneFiles } from "../attachments.js";
 import { answer } from "../actions.js";
+import { patchChildren, sigKey } from "../patch.js";
 
 /* ── flow ── */
 const flowZones = new Map();
@@ -10,6 +11,9 @@ const flowZones = new Map();
 const picked = new Map();      // q.id -> массив выбранных id по пунктам (approval: строка)
 const drafts = new Map();      // q.id -> массив текстов по пунктам
 const keptFiles = new Map();   // q.id -> уже выбранные вложения
+/* key -> { el, qid }: карточки переживают опрос и перерисовываются только при
+   изменении самого вопроса (ответ, текст, опции), а не всей страницы. */
+const flowCards = new Map();
 
 /* Пункты вопроса: [{text, options:[{id,label}], multi}].
    Поддерживает новый формат (q.items) и старый (q.text + q.options). */
@@ -40,14 +44,43 @@ export function isHumanQuestion(q) {
 }
 
 export function renderFlow() {
-  const box = $("#flow-list"); box.replaceChildren(); flowZones.clear();
+  const box = $("#flow-list");
   const visible = S.questions.filter(isHumanQuestion);
   const qs = visible.filter(q => !q.answer).concat(visible.filter(q => q.answer));
   if (!qs.length) {
-    box.innerHTML = '<div class="empty">Вопросов пока нет. Воркер задаст вопрос, когда упрётся в решение которое может принять только человек.</div>';
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.dataset.key = "empty";
+    e.textContent = "Вопросов пока нет. Воркер задаст вопрос, когда упрётся в решение которое может принять только человек.";
+    patchChildren(box, [e]);
+    flowCards.clear();
+    flowZones.clear();
     return;
   }
-  qs.forEach(q => box.appendChild(flowCard(q)));
+  const keep = new Set();
+  const nodes = qs.map(q => {
+    const ticket = S.tickets.find(x => x.id === q.ticket);
+    const key = sigKey("q", {
+      q,
+      roleName: (role(q.role) || {}).name || "",
+      workerName: (worker(q.by) || {}).name || "",
+      ticketTitle: ticket ? (ticket.title || "") : "",
+    });
+    keep.add(key);
+    const hit = flowCards.get(key);
+    if (hit) return hit.el;
+    const el = flowCard(q);
+    el.dataset.key = key;
+    flowCards.set(key, { el, qid: q.id });
+    return el;
+  });
+  for (const [k, v] of Array.from(flowCards)) {
+    if (keep.has(k)) continue;
+    flowCards.delete(k);
+  }
+  const alive = new Set(Array.from(flowCards.values()).map(v => v.qid));
+  for (const qid of Array.from(flowZones.keys())) if (!alive.has(qid)) flowZones.delete(qid);
+  patchChildren(box, nodes);
 }
 
 function flowCard(q) {
