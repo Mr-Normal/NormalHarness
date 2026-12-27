@@ -92,7 +92,21 @@ export function renderFlow() {
   const alive = new Set(Array.from(flowCards.values()).map(v => v.qid));
   for (const qid of Array.from(flowZones.keys())) if (!alive.has(qid)) flowZones.delete(qid);
   patchChildren(box, nodes);
+  // текстовые поля в карточках растягиваются по содержимому, чтобы был виден весь текст
+  box.querySelectorAll("textarea").forEach(autoGrow);
 }
+
+function autoGrow(ta) {
+  if (!ta) return;
+  ta.style.overflowY = "hidden";
+  ta.style.height = "auto";
+  ta.style.height = Math.max(ta.scrollHeight + 2, 76) + "px";
+}
+
+window.addEventListener("resize", () => {
+  const box = document.getElementById("flow-list");
+  if (box) box.querySelectorAll("textarea").forEach(autoGrow);
+});
 
 function flowCard(q) {
   const r = role(q.role), w = worker(q.by), t = S.tickets.find(x => x.id === q.ticket);
@@ -269,7 +283,9 @@ function answerForm(q, isAppr, card, body) {
       ta.addEventListener("input", () => {
         texts[idx] = ta.value;
         drafts.set(q.id, texts);
+        autoGrow(ta);
       });
+      autoGrow(ta);
       ans.appendChild(ta); body.appendChild(ans);
     });
   }
@@ -282,7 +298,8 @@ function answerForm(q, isAppr, card, body) {
     const ta = document.createElement("textarea");
     ta.placeholder = "Что не так / что доделать…";
     ta.value = texts || "";
-    ta.addEventListener("input", () => { drafts.set(q.id, ta.value); texts = ta.value; });
+    ta.addEventListener("input", () => { drafts.set(q.id, ta.value); texts = ta.value; autoGrow(ta); });
+    autoGrow(ta);
     ans.appendChild(ta); body.appendChild(ans);
   }
 
