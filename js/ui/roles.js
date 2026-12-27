@@ -75,7 +75,30 @@ export function renderRoles() {
   editor.onchange = markDirty;
   editor.dataset.dirty = "0";
   bindRoleEditor(r);
+  bindAutoGrow();
 }
+
+/* Инструкции роли растягиваются по содержимому, чтобы был виден весь текст. */
+function autoGrow(ta) {
+  if (!ta) return;
+  ta.style.height = "auto";
+  ta.style.height = Math.max(ta.scrollHeight + 2, 110) + "px";
+}
+
+function bindAutoGrow() {
+  ["#ri", "#rq"].forEach(sel => {
+    const ta = $(sel);
+    if (!ta) return;
+    ta.style.overflowY = "hidden";
+    ta.addEventListener("input", () => autoGrow(ta));
+    autoGrow(ta);
+  });
+}
+
+window.addEventListener("resize", () => {
+  if (!$("#role-editor")) return;
+  ["#ri", "#rq"].forEach(sel => autoGrow($(sel)));
+});
 
 function bindRoleEditor(r) {
   const updCnt = sid => {
