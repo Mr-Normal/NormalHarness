@@ -517,6 +517,7 @@ def _execute_run(tid, ev):
         # занятость контекстного окна по последнему ответу сервера
         t["ctx"] = {"used": int(usage.get("prompt_tokens") or 0),
                     "completion": int(usage.get("completion_tokens") or 0),
+                    "cached": int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0),
                     "worker": (w or {}).get("id"), "model": model, "at": now()}
         sent = [k for k in ("context_length", "max_tokens", "temperature", "top_p",
                             "presence_penalty", "frequency_penalty", "reasoning_effort")
@@ -525,6 +526,7 @@ def _execute_run(tid, ev):
         if usage:
             used += (f" · prompt={usage.get('prompt_tokens', '?')}"
                      f" completion={usage.get('completion_tokens', '?')}"
+                     f" cached={(usage.get('prompt_tokens_details') or {}).get('cached_tokens', 0)}"
                      f" reasoning={(usage.get('completion_tokens_details') or {}).get('reasoning_tokens', 0)}")
         step = f"⏱ {sec}s ({used})"
         if calls_total:

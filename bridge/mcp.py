@@ -545,6 +545,9 @@ def role_tools(role):
                     "description": (tl.get("desc") or "")[:600],
                     "parameters": tl.get("schema") or {"type": "object", "properties": {}}}})
                 names[nm] = (srv["id"], tid)
+    # Стабильный порядок обязателен для prompt-кэша провайдера: кэш работает по
+    # точному префиксу токенов, и перестановка тулз в tools ломает попадание.
+    defs.sort(key=lambda d: d["function"]["name"])
     return defs, names
 
 
