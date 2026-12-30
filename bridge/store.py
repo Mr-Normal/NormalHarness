@@ -321,7 +321,8 @@ def build_ticket(st, body, who="человек"):
          "log": [{"t": now(), "who": who,
                   "text": "Создал тикет " + p + (" с вложениями: " + ", ".join(a["name"] for a in atts) if atts else "")
                           + ((" (подзадача #" + str(parent["id"]) + ")") if parent else "")}],
-         "result": None, "startedAt": None, "checks": []}
+         "result": None, "startedAt": None, "checks": [],
+         "genTokens": 0, "genSec": 0.0, "genCalls": 0, "genSpeed": None}
     st["tickets"].append(t)
     if parent:
         parent.setdefault("childIds", []).append(t["id"])

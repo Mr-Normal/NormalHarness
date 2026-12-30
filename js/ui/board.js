@@ -88,7 +88,8 @@ function cardNode(t) {
   }).join(",");
   const rr = role(t.role) || {};
   const key = sigKey("card", [t.id, t.role, t.p, t.title, t.sub, t.status, t.waitReason || "",
-    t.by || "", t.movedAt || "", creatorLabel(t), rr.name || "", rr.color || "", kids].join("|"));
+    t.by || "", t.movedAt || "", creatorLabel(t), rr.name || "", rr.color || "", kids,
+    t.genSpeed == null ? "" : t.genSpeed].join("|"));
   const hit = boardCards.get(key);
   if (hit) return hit;
   const el = card(t);
@@ -160,6 +161,8 @@ function card(t) {
   } else if (t.status === "review") badge = '<span class="st-badge">ждёт решения</span>';
   e.innerHTML = "<h3>" + esc(t.title) + "</h3><p>" + esc(t.sub || "") + "</p>" +
     '<div class="who"><span class="dot" style="--c:' + esc(r.color || "#9A9A9A") + '"></span>создал: ' +
-    esc(creatorLabel(t)) + badge + "</div>";
+    esc(creatorLabel(t)) +
+    (t.genSpeed != null ? '<span class="ch">⚡ ' + Number(t.genSpeed).toFixed(1) + " ток/с</span>" : "") +
+    badge + "</div>";
   return e;
 }

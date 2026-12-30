@@ -99,6 +99,10 @@ def restart_ticket(tid):
         x["runDigest"] = None           # иначе свежий прогон подхватит выжимку
         x["result"] = None
         x["errorText"] = None
+        x["genTokens"] = 0
+        x["genSec"] = 0.0
+        x["genCalls"] = 0
+        x["genSpeed"] = None
         close_pending_questions(st, x["id"], option="restarted", text="Тикет перезапущен с чистого листа")
         _ticket_log(x, "Человек", "↺ Перезапуск с чистого листа: контекст прогона сброшен.")
         return {"ok": True, "ticketId": x["id"]}

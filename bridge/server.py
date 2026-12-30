@@ -30,6 +30,7 @@ _LIGHT_TICKET_KEYS = (
     "parentId", "childIds", "epic", "movedAt", "from", "fromRole", "fromWorker",
     "errorText", "startedAt", "finishedAt", "sec", "aborted", "abortReason",
     "childQuestions", "parentQuestion",
+    "genSpeed", "genTokens", "genSec", "genCalls",
 )
 
 

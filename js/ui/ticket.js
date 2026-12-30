@@ -21,25 +21,39 @@ function ctxLimit(t) {
 
 function renderCtx(box, t) {
   const c = t.ctx || {};
-  if (!c.used) return;
-  const card = addChatCard(box, "", "Контекст модели · " + (c.model || ""), c.at || "", b => {
-    const bar = document.createElement("div"); bar.className = "ctx-bar";
-    const fill = document.createElement("div"); fill.className = "ctx-fill";
-    bar.appendChild(fill);
-    const lbl = document.createElement("div"); lbl.className = "ctx-label";
-    b.appendChild(bar); b.appendChild(lbl);
-    const paint = lim => {
-      const used = c.used || 0;
-      const pct = lim ? Math.min(100, Math.round(used * 100 / lim)) : null;
-      fill.style.width = (pct == null ? 100 : pct) + "%";
-      fill.style.background = pct == null ? "var(--bl-b)" : pct > 90 ? "var(--r-s)" : pct > 70 ? "#EE8C41" : "var(--bl-b)";
-      lbl.textContent = lim
-        ? used.toLocaleString("ru-RU") + " / " + lim.toLocaleString("ru-RU") + " токенов · " + pct + "%"
-        : used.toLocaleString("ru-RU") + " токенов занято · лимит окна неизвестен";
-    };
-    paint(ctxLimits[c.worker] || null);
-    ctxLimit(t).then(lim => { if (lim) paint(lim); });
-  }, sigKey("ctx", t.ctx || {}));
+  const hasSpeed = t.genSpeed != null;
+  if (!c.used && !hasSpeed) return;
+  const cap = c.used ? ("Контекст модели" + (c.model ? " · " + c.model : "")) : "Скорость генерации";
+  const card = addChatCard(box, "", cap, c.at || "", b => {
+    if (c.used) {
+      const bar = document.createElement("div"); bar.className = "ctx-bar";
+      const fill = document.createElement("div"); fill.className = "ctx-fill";
+      bar.appendChild(fill);
+      const lbl = document.createElement("div"); lbl.className = "ctx-label";
+      b.appendChild(bar); b.appendChild(lbl);
+      const paint = lim => {
+        const used = c.used || 0;
+        const pct = lim ? Math.min(100, Math.round(used * 100 / lim)) : null;
+        fill.style.width = (pct == null ? 100 : pct) + "%";
+        fill.style.background = pct == null ? "var(--bl-b)" : pct > 90 ? "var(--r-s)" : pct > 70 ? "#EE8C41" : "var(--bl-b)";
+        lbl.textContent = lim
+          ? used.toLocaleString("ru-RU") + " / " + lim.toLocaleString("ru-RU") + " токенов · " + pct + "%"
+          : used.toLocaleString("ru-RU") + " токенов занято · лимит окна неизвестен";
+      };
+      paint(ctxLimits[c.worker] || null);
+      ctxLimit(t).then(lim => { if (lim) paint(lim); });
+    }
+    if (hasSpeed) {
+      const spd = document.createElement("div");
+      spd.className = "ctx-label";
+      if (c.used) spd.style.marginTop = "6px";
+      spd.textContent = "⚡ Средняя скорость: " + Number(t.genSpeed).toFixed(1) + " ток/с · " +
+        Number(t.genTokens || 0).toLocaleString("ru-RU") + " выходных токенов за " +
+        Number(t.genSec || 0).toFixed(1) + " с" +
+        (t.genCalls ? " · " + t.genCalls + " выз." : "");
+      b.appendChild(spd);
+    }
+  }, sigKey("ctx", [t.ctx || {}, t.genSpeed, t.genTokens, t.genSec, t.genCalls]));
   card.classList.add("tk-ctx-card");
 }
 
@@ -55,8 +69,12 @@ export function renderTicket(id) {
     return;
   }
   const r = role(t.role) || { name: "?" };
-  $("#tk-eyebrow").textContent = "Тикет #" + t.id + " · " + (r.name || "?");
-  $("#tk-title").textContent = t.title || "Без названия";
+  const eyebrow = "Тикет #" + t.id + " · " + (r.name || "?") +
+    (t.genSpeed != null ? " · ⚡ " + Number(t.genSpeed).toFixed(1) + " ток/с" : "");
+  const eyebrowEl = $("#tk-eyebrow");
+  if (eyebrowEl.textContent !== eyebrow) eyebrowEl.textContent = eyebrow;
+  const titleEl = $("#tk-title");
+  if (titleEl.textContent !== (t.title || "Без названия")) titleEl.textContent = t.title || "Без названия";
   const work = t.status === "work";
   const showThink = work;   // готовые мысли уже целиком лежат в «Шагах прогона»
 

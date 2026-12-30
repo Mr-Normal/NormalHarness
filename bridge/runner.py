@@ -254,6 +254,8 @@ def _execute_run(tid, ev):
         think, text, usage, finish = [], [], {}, None
         tc = {}                      # индекс -> {id, name, arguments}
         last_flush = [0.0]
+        req_t0 = time.time()
+        first_tok = [None]
 
         def flush(force=False):
             if time.time() - last_flush[0] < (0 if force else FLUSH_EVERY):
@@ -284,6 +286,9 @@ def _execute_run(tid, ev):
                     if ch.get("finish_reason"):
                         finish = ch["finish_reason"]
                     dl = ch.get("delta") or {}
+                    if first_tok[0] is None and (dl.get("content") or dl.get("reasoning_content")
+                                                 or dl.get("reasoning") or dl.get("tool_calls")):
+                        first_tok[0] = time.time()
                     if dl.get("content"):
                         text.append(dl["content"])
                     for rk in ("reasoning_content", "reasoning"):
@@ -300,8 +305,12 @@ def _execute_run(tid, ev):
                             slot["arguments"] += fn["arguments"]
                 flush()
         flush(True)
+        req_end = time.time()
+        meta = {"genSec": max(0.0, req_end - (first_tok[0] or req_t0)),
+                "reqSec": req_end - req_t0,
+                "firstSec": (first_tok[0] - req_t0) if first_tok[0] else None}
         calls = [tc[k] for k in sorted(tc)]
-        return finish, usage, "".join(text).strip(), "".join(think), calls
+        return finish, usage, "".join(text).strip(), "".join(think), calls, meta
 
     content, err, usage = None, None, {}
     calls_total = 0
@@ -309,6 +318,24 @@ def _execute_run(tid, ev):
     limit_hit = False            # упёрлись в лимит тулзов: просим итог по собранному
     aborted = [False]            # человек нажал «Прервать»
     t0 = time.time()
+    # статистика скорости генерации: сумма выходных токенов и времени собственно
+    # генерации (от первого дельта-чанка до конца ответа, без префилла/TTFT)
+    gen_out, gen_sec, gen_calls = 0, 0.0, 0
+
+    def account_gen(u, meta):
+        nonlocal gen_out, gen_sec, gen_calls
+        try:
+            ct = int((u or {}).get("completion_tokens") or 0)
+        except (TypeError, ValueError):
+            ct = 0
+        try:
+            secs = float((meta or {}).get("genSec") or 0.0)
+        except (TypeError, ValueError):
+            secs = 0.0
+        if ct > 0 and secs > 0:
+            gen_out += ct
+            gen_sec += secs
+            gen_calls += 1
     if tools_def:
         _trace(tid, "tools", f"Роль разрешает {len(tools_def)} тулз(ов): " +
                ", ".join(sorted(name2srv))[:300])
@@ -322,7 +349,7 @@ def _execute_run(tid, ev):
                 break
             prefix = "".join(think_prev)
             if attempt == 0:
-                finish, usage_r, ctext, think, calls = stream_once(None, prefix)
+                finish, usage_r, ctext, think, calls, meta = stream_once(None, prefix)
             else:
                 # повтор после пустого/обрезанного ответа: в режиме «api» параметры
                 # не передаём (API сам применит свой лимит), в custom — поднимаем
@@ -331,10 +358,11 @@ def _execute_run(tid, ev):
                 if P["mode"] != "api":
                     cur = P["maxTokens"]
                     bump = 8000 if (cur is None or cur < 8000) else None
-                finish, usage_r, ctext, think, calls = stream_once(bump, prefix)
+                finish, usage_r, ctext, think, calls, meta = stream_once(bump, prefix)
             if aborted[0]:
                 break
             usage = usage_r or usage
+            account_gen(usage_r, meta)
             if think:
                 th = "".join(think)
                 rt = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
@@ -415,13 +443,14 @@ def _execute_run(tid, ev):
     if limit_hit and err is None and not aborted[0]:
         _trace(tid, "limit", "Прошу модель подвести итог по собранному, без новых вызовов")
         try:
-            _fin, usage_r, ctext, _think, _calls = stream_once(
+            _fin, usage_r, ctext, _think, _calls, _meta = stream_once(
                 3000, "".join(think_prev), use_tools=False,
                 extra=[{"role": "user", "content":
                         f"Лимит вызовов тулзов ({tool_limit}) исчерпан, новые вызовы невозможны. "
                         "Верни итоговый JSON по тому, что уже удалось выяснить. Если данных не хватает — "
                         "status \"review\" и честно перечисли в checks, что осталось непроверенным."}])
             usage = usage_r or usage
+            account_gen(usage_r, _meta)
             if ctext:
                 content = ctext
         except Exception as e:
@@ -439,11 +468,12 @@ def _execute_run(tid, ev):
                    '"question":{"text":"...","options":["..."]},'
                    '"children":[{"role":"id роли","title":"...","sub":"...","done":"..."}],'
                    '"rework":[{"ticket":123,"reason":"..."}]}')
-            _fin, usage_r, ctext, _think, _calls = stream_once(
+            _fin, usage_r, ctext, _think, _calls, _meta = stream_once(
                 2000, "".join(think_prev), use_tools=False,
                 extra=[{"role": "assistant", "content": content},
                        {"role": "user", "content": rem}])
             usage = usage_r or usage
+            account_gen(usage_r, _meta)
             if ctext:
                 content = ctext
         except Exception as e:
@@ -465,6 +495,25 @@ def _execute_run(tid, ev):
     def _log_run(t, step):
         t.setdefault("log", []).append({"t": now(), "who": by_label, "text": step})
 
+    def _apply_gen_totals(t):
+        """Добавляет к статистике тикета выходные токены/секунды этого прогона."""
+        if gen_calls <= 0:
+            return
+        try:
+            prev_out = int(t.get("genTokens") or 0)
+        except (TypeError, ValueError):
+            prev_out = 0
+        try:
+            prev_sec = float(t.get("genSec") or 0.0)
+        except (TypeError, ValueError):
+            prev_sec = 0.0
+        tot_out = prev_out + gen_out
+        tot_sec = prev_sec + gen_sec
+        t["genTokens"] = tot_out
+        t["genSec"] = round(tot_sec, 3)
+        t["genCalls"] = int(t.get("genCalls") or 0) + gen_calls
+        t["genSpeed"] = round(tot_out / tot_sec, 2) if tot_sec > 0.01 else t.get("genSpeed")
+
     def finish_state(st):
         nonlocal pstatus
         t = _find(st, tid)
@@ -484,6 +533,7 @@ def _execute_run(tid, ev):
                 t.setdefault("log", []).append(
                     {"t": now(), "who": "Человек", "text": "⏸ Прервал прогон. Тикет ждёт: «Продолжить» или аварийное закрытие."})
                 t.setdefault("trace", []).append({"t": now(), "kind": "limit", "text": "⏸ Прогон прерван человеком"})
+                _apply_gen_totals(t)
             return t
         if t.get("status") != "work":
             # пока прогон шёл, тикет закрыли или вернули в очередь — не перетираем решение
@@ -519,6 +569,7 @@ def _execute_run(tid, ev):
                     "completion": int(usage.get("completion_tokens") or 0),
                     "cached": int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0),
                     "worker": (w or {}).get("id"), "model": model, "at": now()}
+        _apply_gen_totals(t)
         sent = [k for k in ("context_length", "max_tokens", "temperature", "top_p",
                             "presence_penalty", "frequency_penalty", "reasoning_effort")
                 if k in body_last]
@@ -531,6 +582,8 @@ def _execute_run(tid, ev):
         step = f"⏱ {sec}s ({used})"
         if calls_total:
             step += f" · вызвано тулзов: {calls_total}"
+        if t.get("genSpeed") is not None:
+            step += f" · скорость={t['genSpeed']} ток/с"
         is_child = t.get("parentId") is not None
         waiting_kids = bool(created or reworked) or bool(_open_kids(st, t))
         # остались вопросы подзадач без ответа — тикет должен проснуться снова

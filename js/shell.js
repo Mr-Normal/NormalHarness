@@ -106,7 +106,8 @@ function userBusy() {
 function lightTicketSig(t) {
   return [t.id, t.role, t.p, t.title, t.sub, t.status, t.waitReason || "",
     t.by || "", t.parentId == null ? "" : t.parentId, (t.childIds || []).join(","),
-    t.movedAt || "", t.errorText || "", (t.childQuestions || []).length].join("|");
+    t.movedAt || "", t.errorText || "", (t.childQuestions || []).length,
+    t.genSpeed == null ? "" : t.genSpeed].join("|");
 }
 
 function screenSignature(screen, id, state) {

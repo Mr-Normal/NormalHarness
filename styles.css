@@ -96,6 +96,8 @@ h1{margin:8px 0 10px;font:600 34px/1.15 Georgia,serif;color:var(--g-b)}
 .ticket .who{font:600 12px monospace;color:var(--g-l);display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .ticket .st-badge{margin-left:auto;padding:2px 7px;border-radius:5px;background:var(--bl-l);color:var(--g-b);font:600 11px monospace;white-space:nowrap}
 .ticket .who .dot{width:7px;height:7px;flex:0 0 7px}
+.ticket .who .ch{font:600 11px monospace;color:var(--bl-b);white-space:nowrap}
+.ctx-label + .ctx-label{margin-top:6px}
 .t-top{display:flex;align-items:center;gap:7px;font:700 12px monospace;color:var(--g-b)}
 .prio{background:var(--c,var(--w-s));color:var(--g-b);padding:2px 6px;border-radius:4px;flex:0 0 auto}
 .t-top .tid{flex:0 0 auto}
