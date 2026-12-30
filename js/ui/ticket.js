@@ -22,7 +22,6 @@ function ctxLimit(t) {
 function renderCtx(box, t) {
   const c = t.ctx || {};
   const hasSpeed = t.genSpeed != null;
-  if (!c.used && !hasSpeed) return;
   const cap = c.used ? ("Контекст модели" + (c.model ? " · " + c.model : "")) : "Скорость генерации";
   const card = addChatCard(box, "", cap, c.at || "", b => {
     if (c.used) {
@@ -51,6 +50,13 @@ function renderCtx(box, t) {
         Number(t.genTokens || 0).toLocaleString("ru-RU") + " выходных токенов за " +
         Number(t.genSec || 0).toFixed(1) + " с" +
         (t.genCalls ? " · " + t.genCalls + " выз." : "");
+      b.appendChild(spd);
+    } else {
+      const spd = document.createElement("div");
+      spd.className = "ctx-label";
+      if (c.used) spd.style.marginTop = "6px";
+      spd.style.opacity = "0.65";
+      spd.textContent = "⚡ Средняя скорость: пока нет данных — появится после прогона с usage";
       b.appendChild(spd);
     }
   }, sigKey("ctx", [t.ctx || {}, t.genSpeed, t.genTokens, t.genSec, t.genCalls]));
